@@ -241,8 +241,10 @@ class App:
             book = self.engine.book(e.source) if self.engine else None
             bid = book.id if book else ""
             html, css = rewrite_html(e.html, lambda ref, b=bid: self.server.res_url(b, ref_path(ref)))
+            # 牛津九版用自定义元素组织义项。两种视图共用清洗后的结构，避免为长词条再做一次纯文本解析。
+            oxford_css = next((url for url in css if url.lower().endswith("/oalecd9.css")), "")
             out.append({"id": bid, "name": e.dict_name, "head": e.headword, "html": html, "css": css,
-                        "clear": clear_html(e.html, e.headword)})
+                        "oxford_css": oxford_css, "clear": "" if oxford_css else clear_html(e.html, e.headword)})
         return out
 
     def word_audio(self, word: str, entries) -> dict:

@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import mimetypes
+import os
 import re
 import threading
 import urllib.parse
@@ -65,7 +66,8 @@ class Resources:
         for p in self._mdd_paths():
             try:
                 from mdict_utils.base.readmdict import MDD
-                md = MDD(str(p))
+                # mdict-utils 通过区分大小写的 .mdd 后缀决定是否返回二进制。
+                md = MDD(str(p.with_suffix(".mdd") if os.name == "nt" else p))
                 keys = md._key_list
                 index = {norm_key(k.decode("utf-8", "ignore")): i for i, (_o, k) in enumerate(keys)}
                 self._mdds.append((md, keys, index))
@@ -73,16 +75,14 @@ class Resources:
                 self.errors.append(f"{p.name}: {e!r}")
 
     def _mdd_paths(self) -> list[Path]:
-        out = []
-        first = self.dir / f"{self.stem}.mdd"
-        if first.exists():
-            out.append(first)
-        for i in range(1, 30):
-            p = self.dir / f"{self.stem}.{i}.mdd"
-            if not p.exists():
-                break
-            out.append(p)
-        return out
+        # 有的词典把主文件当作第一卷，下一卷直接从 .2.mdd 开始。
+        pattern = re.compile(re.escape(self.stem) + r"(?:\.(\d+))?\.mdd", re.I)
+        volumes = []
+        for p in self.dir.iterdir():
+            m = pattern.fullmatch(p.name)
+            if m and p.is_file():
+                volumes.append((int(m[1]) if m[1] else -1, p))
+        return [p for _, p in sorted(volumes)]
 
     @property
     def has_mdd(self) -> bool:
@@ -125,23 +125,26 @@ _URL_RE = re.compile(r"""url\(\s*(['"]?)([^'")]+)\1\s*\)""", re.I)
 def rewrite_css(text: str, url_for=None) -> str:
     """样式表改写：html/body 选择器 → .ww-root；url_for 给出时把相对 url() 换成资源地址。
 
-    独立的 .css 文件由资源服务按原路径提供，里面的相对 url() 浏览器自己会解析，不用改。
+    url_for 返回 None 时，保留浏览器可以自行解析的相对地址。
     """
     text = _ROOT_RE.sub(".ww-root", text)
     if url_for is not None:
         def url(m):
             ref = m.group(2).strip()
-            if ref.startswith(("data:", "http:", "https:", "#")):
+            if ref.lower().startswith(("data:", "http:", "https:", "#")):
                 return m.group(0)
-            return f'url("{url_for(ref)}")'
+            target = url_for(ref)
+            return f'url("{target}")' if target is not None else m.group(0)
         text = _URL_RE.sub(url, text)
     return text
 
 
 # ---------------- HTML 改写 ----------------
-DROP_WITH_CONTENT = {"script", "iframe", "object", "embed", "noscript", "title", "head", "template"}
-DROP_TAG = {"base", "meta", "link", "html", "body", "form", "input", "button", "frame", "frameset"}
+DROP_WITH_CONTENT = {"script", "iframe", "object", "noscript", "title", "template"}
+DROP_TAG = {"base", "meta", "link", "html", "body", "form", "input", "button", "frame", "frameset", "embed"}
 VOID = {"area", "br", "col", "hr", "img", "source", "track", "wbr"}
+# 词典自定义的释义、例句、习语、短语动词中的单词链接。help:、xid: 等仅用于原客户端。
+_ENTRY_PREFIX = re.compile(r"^(?:entry://|bword://|(?:d|x|xi|xp):(?://)?)", re.I)
 
 
 class _Rewriter(HTMLParser):
@@ -151,6 +154,7 @@ class _Rewriter(HTMLParser):
         self.out: list[str] = []
         self.css_refs: list[str] = []
         self.skip = 0
+        self.in_head = False
         self.in_style = False
 
     def _attrs(self, tag: str, attrs) -> str:
@@ -163,19 +167,19 @@ class _Rewriter(HTMLParser):
             low = value.strip().lower()
             if low.startswith(("javascript:", "vbscript:")):
                 continue
-            if tag == "a" and name == "href":
+            if tag in ("a", "xhtml:a") and name == "href":
                 if low.startswith("sound://"):
                     keep += [("data-sound", clean_ref(value)), ("href", "#")]
-                elif low.startswith(("entry://", "bword://", "d:")):
-                    target = urllib.parse.unquote(re.sub(r"^\w+://", "", value).strip())
+                elif _ENTRY_PREFIX.match(low):
+                    target = urllib.parse.unquote(_ENTRY_PREFIX.sub("", value.strip()))
                     if target.startswith("#"):  # 同一词条内的锚点
                         keep.append(("href", target))
                     else:
                         keep += [("data-entry", target.split("#")[0]), ("href", "#")]
                 elif low.startswith(("http://", "https://")):
                     keep += [("data-href", value), ("href", "#")]
-                else:
-                    keep.append(("href", value if value.startswith("#") else "#"))
+                elif value.startswith("#"):
+                    keep.append(("href", value))
                 continue
             if name in ("src", "data-src") and tag in ("img", "image", "source", "audio"):
                 if tag in ("source", "audio") and not low.startswith(("http", "data:")):
@@ -198,10 +202,19 @@ class _Rewriter(HTMLParser):
             return
         if self.skip:
             return
+        if t == "head":
+            self.in_head = True
+            return
+        if t == "body":
+            self.in_head = False
+        if self.in_head and t not in ("link", "style"):
+            return
         if t == "link":
             d = dict((k.lower(), v or "") for k, v in attrs)
-            if "stylesheet" in d.get("rel", "").lower() and d.get("href"):
-                self.css_refs.append(d["href"])
+            href = d.get("href", "").strip()
+            if ("stylesheet" in d.get("rel", "").lower().split() and href
+                    and not href.lower().startswith(("javascript:", "vbscript:", "data:", "http:", "https:", "//"))):
+                self.css_refs.append(href)
             return
         if t in DROP_TAG:
             return
@@ -216,23 +229,28 @@ class _Rewriter(HTMLParser):
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
-        t = tag.lower()
-        if t in DROP_WITH_CONTENT and self.skip:
-            self.skip -= 1
+        self.handle_endtag(tag)
 
     def handle_endtag(self, tag):
         t = tag.lower()
         if t in DROP_WITH_CONTENT:
             self.skip = max(0, self.skip - 1)
             return
+        if self.skip:
+            return
+        if t == "head":
+            self.in_head = False
+            return
+        if self.in_head and t != "style":
+            return
         if t == "style":
             self.in_style = False
-        if self.skip or t in DROP_TAG or t in VOID or t == "audio":
+        if t in DROP_TAG or t in VOID or t == "audio":
             return
         self.out.append(f"</{t}>")
 
     def handle_data(self, data):
-        if self.skip:
+        if self.skip or (self.in_head and not self.in_style):
             return
         data = data.replace("\x00", "")
         if self.in_style:
@@ -241,11 +259,11 @@ class _Rewriter(HTMLParser):
             self.out.append(escape(data, quote=False))
 
     def handle_entityref(self, name):
-        if not self.skip:
+        if not self.skip and not self.in_head:
             self.out.append(f"&{name};")
 
     def handle_charref(self, name):
-        if not self.skip:
+        if not self.skip and not self.in_head:
             self.out.append(f"&#{name};")
 
     def handle_comment(self, data):

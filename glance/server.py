@@ -5,17 +5,18 @@
   /<口令>/r/<词典id>/<路径>   词典 mdd 里的图片、样式表、字体、录音（按需读取，不再整段内嵌）
   /<口令>/v?t=文字&a=us       在线发音（有道，本地缓存）；拿不到返回 404，页面改用系统语音
 
-页面全部从这里加载，词典样式表里的相对路径浏览器自己就能解析。
+词典样式表的根目录是对应词典的资源目录。
 """
 from __future__ import annotations
 
+import posixpath
 import secrets
 import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .dictionary.resources import mime_of, rewrite_css
+from .dictionary.resources import clean_ref, mime_of, ref_path, rewrite_css
 from .speech import online_voice
 
 
@@ -93,7 +94,16 @@ class ResourceServer:
                 h.send_error(404)
                 return
             if ref.lower().endswith(".css"):
-                data = rewrite_css(data.decode("utf-8", "ignore")).encode("utf-8")
+                def url_for(path):
+                    # 简单相对路径由浏览器按样式表地址解析。根路径和上级路径不能越过本书的资源根目录。
+                    local = clean_ref(path).replace("\\", "/")
+                    if (not local.startswith("/") and ".." not in local.split("/")
+                            and "\\" not in path and "://" not in path):
+                        return None
+                    target = posixpath.normpath(posixpath.join("/", posixpath.dirname(ref), local))
+                    return self.res_url(bid, ref_path(target))
+
+                data = rewrite_css(data.decode("utf-8", "ignore"), url_for).encode("utf-8")
             self._send(h, data, mime_of(ref))
         elif kind == "v":
             q = urllib.parse.parse_qs(url.query)

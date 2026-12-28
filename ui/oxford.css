@@ -1,0 +1,98 @@
+/* 牛津高阶双解第九版。覆盖层只挂在词条自己的 Shadow DOM 里。 */
+.ww-root.ox9 {
+  font-family: var(--ox-font), "Palatino Linotype", Georgia, "Microsoft YaHei", serif;
+  font-size: 15.5px;
+  line-height: 1.48;
+  display: flow-root;
+}
+.ox9 symbol[type=key]::after { font-family: var(--ox-symbol); }
+.ox9 x-g-blk x, .ox9 gl-blk { font-family: inherit; }
+.ox9 [data-entry] { cursor: pointer; }
+.ox9 [data-entry]:hover { text-decoration: underline; text-underline-offset: .15em; }
+.ox9 [data-sound] { text-decoration: none; }
+.ox9 [data-sound]:hover, .ox9 [role=button]:hover { filter: brightness(.85); }
+.ox9 .ox-clips { display: inline-block; white-space: nowrap; }
+.ox9 .ox-uk, .ox9 .ox-us {
+  display: inline-flex;
+  vertical-align: -.1em;
+  margin-left: .3em;
+  font-style: normal;
+}
+.ox9 .ox-uk svg, .ox9 .ox-us svg { width: .95em; height: .95em; }
+.ox9 .ox-uk svg { color: #438ac8; }
+.ox9 .ox-us svg { color: #cb6966; }
+.ox9 [role=button] { cursor: pointer; }
+.ox9 pos[aria-expanded]::after { content: " ▾"; font-size: .72em; }
+.ox9 pos[aria-expanded=true]::after { content: " ▴"; }
+.ox9 vp-gs.ox-open, .ox9 .big_pic.ox-open { display: block; clear: both; }
+.ox9 vp-gs.ox-open vpform { display: block; margin: .3em 0 0 .7em; font-size: .9em; color: var(--text-2); }
+.ox9 vp-gs.ox-open vp-g { display: block; }
+.ox9 .pic_thumb { position: relative; z-index: 1; max-width: min(36%, 10em); margin-left: .6em; cursor: zoom-in; }
+.ox9 .pic_thumb[aria-expanded=true] { cursor: zoom-out; }
+.ox9 .big_pic img { max-width: 100%; }
+.ox9 xhtml\:table { max-width: 100%; margin-left: 0; }
+
+/* 清晰排版保留原书配色和分组，例句英中分行。以下结构规则也适用于外部 CSS 丢失时。 */
+.ox-clear {
+  --ox-blue: #007fc9;
+  --ox-def: #086eaf;
+  --ox-note: #147b28;
+  --ox-example: #36363c;
+  --ox-us: #bc3b36;
+  --ox-label: #6c3815;
+  color: var(--text);
+}
+.ox-clear :is(.cixing_tiaozhuan, brelabel, namelabel, sdsymb, xsymb, boxblock, vp-gs, .big_pic) { display: none; }
+.ox-clear :is(top-g, sn-gs, sn-blk, sn-blk-nolist, x-gs, x-g-blk, pos-g, .cixing_part) { display: block; }
+.ox-clear h { font-size: 1.5em; font-weight: bold; color: var(--ox-def); }
+.ox-clear audio-gb { color: var(--ox-def); }
+.ox-clear audio-us { color: var(--ox-us); }
+.ox-clear :is(vgslabel, gram, gram-g, label-g-blk) { color: var(--ox-label); }
+.ox-clear pron-g-blk { display: inline-block; margin-left: .22em; }
+.ox-clear pos-g { border-bottom: 2px solid var(--ox-blue); margin: .35em 0; }
+.ox-clear pos, .ox-clear shcut-blk {
+  background: var(--ox-blue);
+  color: white;
+  font-weight: bold;
+  line-height: 1.25;
+  padding: .07em .4em;
+}
+.ox-clear pos { display: inline-block; font-size: .94em; text-transform: uppercase; }
+.ox-clear shcut-blk {
+  display: table;
+  margin: .8em 0 .25em;
+  max-width: 100%;
+  text-transform: uppercase;
+}
+.ox-clear sn-blk { margin-bottom: .5em; }
+.ox-clear xhtml\:ol[start]::before { content: attr(start) ". "; font-weight: bold; color: var(--ox-def); }
+.ox-clear def { color: var(--ox-def); font-size: 1.08em; }
+.ox-clear use-blk { color: var(--ox-note); font-size: .94em; }
+.ox-clear x-gs { margin: .3em 0 .6em .15em; }
+.ox-clear x-g-blk { position: relative; padding-left: 1.3em; margin: .35em 0; }
+.ox-clear x-g-blk::before { content: "⇒"; position: absolute; left: 0; color: var(--ox-def); }
+.ox-clear x-g-blk :is(rx-g, x-wr, x) { display: block; color: var(--ox-example); }
+.ox-clear x-g-blk [resource=recx] { display: block; }
+.ox-clear x-g-blk [resource=recx]::before, .ox-clear x-g-blk > x-wr::before { content: none; }
+.ox-clear x-g-blk x { font-style: italic; }
+.ox-clear x-g-blk x chn { display: block; font: normal .91em/1.55 var(--font); color: var(--text); }
+.ox-clear a[data-entry] { color: inherit; }
+.ox-clear :is(idm-gs-blk, pv-gs-blk)::before,
+.ox-clear xr-gs xh-blk xh a:link, .ox-clear unbox und { color: var(--ox-def); }
+.ox-clear unbox utitle { color: var(--text); }
+.ox-clear :is(.cixing_part, idm-g, pv-g) + :is(.cixing_part, idm-g, pv-g) { margin-top: 1em; }
+@media (max-width: 520px) {
+  .ww-root.ox9 { font-size: 14.5px; }
+  .ox-clear x-g-blk { padding-left: 1.1em; }
+}
+
+/* 词典自带的部分颜色为白底设计，深色模式下用应用主题色。 */
+@supports (color: light-dark(black, white)) {
+  .ox-clear {
+    --ox-def: light-dark(#086eaf, #84caff);
+    --ox-note: light-dark(#147b28, #92d69d);
+    --ox-example: light-dark(#36363c, #e7e8ea);
+    --ox-us: light-dark(#bc3b36, #ff9995);
+    --ox-label: light-dark(#6c3815, #f5bf8c);
+  }
+}

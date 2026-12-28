@@ -177,7 +177,7 @@
   };
 
   // ---------- 词典原版排版 ----------
-  var EX_SEL = ".ln.ex, .x, .example, .examp, .exa, .eg, .sent, .sentence, .ex, .exm, .liju, .EXAMPLE, .Example, .example-sentence, .exam, .lj";
+  var EX_SEL = ".ln.ex, .x, .example, .examp, .exa, .eg, .sent, .sentence, .ex, .exm, .liju, .EXAMPLE, .Example, .example-sentence, .exam, .lj, .ox9 x-g-blk x";
   var SHADOW_CSS =
     ":host{display:block}" +
     ".ww-root{zoom:var(--scale,1);font-size:14px;line-height:1.65;color:var(--text);" +
@@ -211,14 +211,87 @@
   var CJK = /[　-〿㐀-鿿＀-￯]/;
 
   function englishPart(el) {
+    if (el.localName === "x" && el.getAttribute("wd")) return el.getAttribute("wd");
     var t = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
     var m = t.split(CJK)[0];
     return (m || t).trim();
   }
 
+  // WebView2 不会在 Shadow DOM 中注册 @font-face。只为当前书注册它的正文字体和符号字体。
+  var oxfordFonts = new Set();
+  function registerOxfordFonts(link, id) {
+    if (!link.sheet || oxfordFonts.has(link.href)) return;
+    for (var rule of link.sheet.cssRules) {
+      if (rule.type !== CSSRule.FONT_FACE_RULE) continue;
+      var style = rule.style;
+      var name = style.fontFamily.replace(/['"]/g, "").toLowerCase();
+      if (name !== "optima" && name !== "coresym") continue;
+      var src = style.getPropertyValue("src").replace(/url\("([^"]+)"\)/g, function (_, path) {
+        return 'url("' + new URL(path, link.href).href + '")';
+      });
+      var face = new FontFace("ww-" + id + "-" + name, src,
+        { weight: style.fontWeight || "normal", style: style.fontStyle || "normal" });
+      document.fonts.add(face);
+    }
+    oxfordFonts.add(link.href);
+  }
+
+  // 保留牛津的语义标签。只在本地实现所需的交互，不执行词典脚本。
+  function prepareOxford(box, entry, link) {
+    box.style.setProperty("--ox-font", "ww-" + entry.id + "-optima");
+    box.style.setProperty("--ox-symbol", "ww-" + entry.id + "-coresym");
+    if (link) {
+      if (link.sheet) registerOxfordFonts(link, entry.id);
+      else link.addEventListener("load", function () { registerOxfordFonts(link, entry.id); });
+    }
+
+    function disclosure(button, panel, title) {
+      button.setAttribute("role", "button");
+      button.setAttribute("aria-expanded", "false");
+      button.tabIndex = 0;
+      button.title = title;
+      function toggle() {
+        var open = panel.classList.toggle("ox-open");
+        button.setAttribute("aria-expanded", String(open));
+      }
+      button.addEventListener("click", toggle);
+      button.addEventListener("keydown", function (e) {
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); }
+      });
+    }
+    box.querySelectorAll("top-g").forEach(function (top) {
+      var forms = top.querySelector("vp-gs");
+      var pos = top.querySelector("pos");
+      if (forms && pos) disclosure(pos, forms, "展开或收起词形变化");
+    });
+    box.querySelectorAll(".pic").forEach(function (pic) {
+      var thumb = pic.querySelector(".pic_thumb"), large = pic.querySelector(".big_pic");
+      if (thumb && large) disclosure(thumb, large, "展开或收起插图");
+    });
+    box.querySelectorAll("x-g-blk").forEach(function (example) {
+      var x = example.querySelector("x");
+      if (!x) return;
+      // 部分版本把录音放在译文之后。移到英文句尾，保留原始发音地址。
+      var translation = x.querySelector(":scope > chn");
+      var clips = document.createElement("span");
+      clips.className = "ox-clips";
+      example.querySelectorAll("a[data-sound]").forEach(function (a) {
+        var tag = a.firstElementChild && a.firstElementChild.localName;
+        if (!/^audio-.+-liju$/.test(tag) || a.contains(x)) return;
+        var us = /^audio-(uss?|ams|n_am)-/.test(tag);
+        a.classList.add(us ? "ox-us" : "ox-uk");
+        a.title = us ? "美式发音" : "英式发音";
+        a.setAttribute("aria-label", a.title);
+        a.innerHTML = WW.icon("volume");
+        clips.appendChild(a);
+      });
+      if (clips.childElementCount) x.insertBefore(clips, translation);
+    });
+  }
+
   /* 按设置显示一本词典的释义：清晰排版（默认）或词典原版排版 */
   WW.entry = function (host, entry, on) {
-    var original = WW.prefs.entry_style === "original" || !entry.clear;
+    var original = WW.prefs.entry_style === "original" || !(entry.clear || entry.oxford_css);
     return WW.rich(host, entry, on, !original);
   };
 
@@ -226,13 +299,17 @@
   WW.rich = function (host, entry, on, clear) {
     on = on || {};
     var root = host.shadowRoot || host.attachShadow({ mode: "open" });
-    if (clear) {
+    var oxford = entry.oxford_css;
+    if (clear && !oxford) {
       root.innerHTML = "<style>" + SHADOW_CSS + CLEAR_CSS + '</style><div class="ww-root cl">' + entry.clear + "</div>";
     } else {
       var links = (entry.css || []).map(function (u) { return '<link rel="stylesheet" href="' + WW.esc(u) + '">'; }).join("");
-      root.innerHTML = "<style>" + SHADOW_CSS + "</style>" + links + '<div class="ww-root">' + entry.html + "</div>";
+      if (oxford) links += '<link rel="stylesheet" href="oxford.css">';
+      var classes = oxford ? (clear ? " ox9 ox-clear" : " ox9") : "";
+      root.innerHTML = "<style>" + SHADOW_CSS + "</style>" + links + '<div class="ww-root' + classes + '">' + entry.html + "</div>";
     }
     var box = root.querySelector(".ww-root");
+    if (oxford) prepareOxford(box, entry, root.querySelectorAll("link")[entry.css.indexOf(oxford)]);
     // 没有录音的例句：后面加朗读按钮
     box.querySelectorAll(EX_SEL).forEach(function (el) {
       if (el.querySelector("[data-sound], .ww-say") || el.closest("[data-sound]")) return;
@@ -240,7 +317,7 @@
       if ((t.match(/[A-Za-z]{2,}/g) || []).length < 3) return;
       var b = document.createElement("span");
       b.className = "ww-say"; b.title = "朗读例句"; b.setAttribute("data-say", t);
-      el.appendChild(b);
+      el.insertBefore(b, el.querySelector(":scope > chn"));
     });
     box.addEventListener("click", function (e) {
       var t = e.target.closest("[data-sound],[data-entry],[data-href],[data-say],a");
@@ -250,14 +327,19 @@
         e.preventDefault();
         var ref = t.getAttribute("data-sound").replace(/\\/g, "/").replace(/^\/+/, "");
         var near = t.closest(EX_SEL);
-        var accent = /(^|[\/_\-.])(us|nam|ame|american)([\/_\-.]|$)/i.test(ref) ? "us" :
-          /(^|[\/_\-.])(uk|gb|bre|british)([\/_\-.]|$)/i.test(ref) ? "uk" : null;
+        var accent = /(^|[\/_\-.])(us|uss|ams|nam|ame|american)([\/_\-.]|$)/i.test(ref) ? "us" :
+          /(^|[\/_\-.])(uk|gb|gbs|brs|bre|british)([\/_\-.]|$)/i.test(ref) ? "uk" : null;
         WW.playUrl(WW.base + "/r/" + entry.id + "/" + ref.split("/").map(encodeURIComponent).join("/"), function () {
           WW.say(near ? englishPart(near) : (on.headword || ""), accent);
         }, t);
         return;
       }
-      if (t.hasAttribute("data-entry")) { e.preventDefault(); if (on.word) on.word(t.getAttribute("data-entry")); return; }
+      if (t.hasAttribute("data-entry")) {
+        e.preventDefault();
+        var selection = root.getSelection ? root.getSelection() : window.getSelection();
+        if (on.word && (!selection || selection.isCollapsed)) on.word(t.getAttribute("data-entry"));
+        return;
+      }
       if (t.getAttribute("href") && t.getAttribute("href").charAt(0) === "#" && t.getAttribute("href").length > 1) {
         e.preventDefault();
         var target = root.getElementById(t.getAttribute("href").slice(1)) ||
