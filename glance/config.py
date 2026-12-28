@@ -9,6 +9,7 @@ import json
 import threading
 from pathlib import Path
 
+from .openai_translation import DEFAULT_MODEL
 from .paths import CONFIG_PATH
 
 HOTKEY_LABELS = {
@@ -45,6 +46,8 @@ DEFAULT_CONFIG: dict = {
     "selection_button": True,        # 选中文字后在旁边出一个「译」按钮
     "selection_button_key": "ctrl",  # 按住它划词直接翻译；none 时先出按钮、点了才翻译
     "online_translate": True,
+    "openai_enabled": False,
+    "openai_model": DEFAULT_MODEL,
     "baidu_appid": "",
     "baidu_key": "",
     "accent": "us",
@@ -112,15 +115,17 @@ class Config(dict):
                 pass
             self.save()
 
-    def save(self) -> None:
+    def save(self) -> bool:
         with self._lock:
             try:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
                 tmp = self.path.with_suffix(".tmp")
                 tmp.write_text(json.dumps(dict(self), ensure_ascii=False, indent=2), encoding="utf-8")
                 tmp.replace(self.path)
+                return True
             except Exception as e:
                 self._log(f"[配置] 保存失败: {e!r}")
+                return False
 
 
 def hotkey_text(spec: str) -> str:

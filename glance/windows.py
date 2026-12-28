@@ -55,7 +55,11 @@ class WindowManager:
             if w.window is not None:
                 return w
             title, width, height, frameless, focus, _eager = SPECS[name]
-            kw = dict(title=title, url=self.server.page(name), js_api=self.api,
+            api = self.api
+            if name == "settings":
+                from .api import SettingsApi
+                api = SettingsApi(self.api._app)
+            kw = dict(title=title, url=self.server.page(name), js_api=api,
                       width=width, height=height, hidden=not visible, frameless=frameless,
                       on_top=True, background_color="#FFFFFF", text_select=True)
             if not focus:
@@ -214,6 +218,8 @@ class WindowManager:
 
     def hide(self, name: str) -> None:
         win = self.wins[name]
+        if name == "settings" and win.ready.is_set():
+            self.call(name, "resetAI")  # 窗口只隐藏，主动清除尚未保存的密钥
         if name in NATIVE:
             if win.hwnd:
                 win32.hide_keep_rendering(win.hwnd)

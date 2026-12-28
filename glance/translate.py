@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""中英划词翻译。百度、必应、谷歌优先，MyMemory 仅在前三个来源都连不上时尝试。
+"""中英划词翻译。启用 OpenAI 时单独调用它。常规翻译并行请求百度、必应、谷歌，MyMemory 兜底。
 
 来源把原文原样还回来（专有名词、数字、代码）算「不用翻译」，不算失败：
 短的原文以最优先的来源为准，不再换成别家的硬译，也不去问兜底来源。
@@ -16,6 +16,8 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from urllib.parse import urlsplit
 
 import requests
+
+from . import openai_key, openai_translation
 
 HEADERS = {
     "User-Agent": (
@@ -51,7 +53,8 @@ PARAGRAPH_BREAK = re.compile(r"(?:\r?\n[ \t]*){2,}")
 SENTENCE_BREAK = re.compile(r"""[.!?。！？；;]+["'”’」』）)]*\s*""")
 WORD_BREAK = re.compile(r"\s+")
 
-_SETTINGS = {"baidu_appid": "", "baidu_key": ""}
+_SETTINGS = {"baidu_appid": "", "baidu_key": "", "online": True,
+             "openai_enabled": False, "openai_model": openai_translation.DEFAULT_MODEL}
 _DOWN: dict[str, float] = {}
 _LOCAL = threading.local()                 # 每个线程各记各的「上次用的来源」：取词和整句翻译可能同时在翻
 _CACHE: dict[str, tuple[str, str]] = {}    # 原文 → (译文, 来源)
@@ -73,14 +76,20 @@ def _session() -> requests.Session:
 _SESSION = _session()
 
 
-def configure(baidu_appid: str = "", baidu_key: str = "") -> None:
-    settings = {"baidu_appid": (baidu_appid or "").strip(), "baidu_key": (baidu_key or "").strip()}
+def configure(baidu_appid: str = "", baidu_key: str = "", *, online: bool = True,
+              openai_enabled: bool = False, openai_model: str = openai_translation.DEFAULT_MODEL) -> None:
+    settings = {"baidu_appid": (baidu_appid or "").strip(), "baidu_key": (baidu_key or "").strip(),
+                "online": online, "openai_enabled": openai_enabled, "openai_model": openai_model}
     global _SETTINGS
     with _LOCK:
-        if settings != _SETTINGS:
+        if settings != _SETTINGS or openai_enabled:  # 同一模型也可能刚换过密钥
             _SETTINGS = settings
             _CACHE.clear()
             _DOWN.pop("百度翻译", None)
+
+
+def last_error() -> str:
+    return getattr(_LOCAL, "error", "")
 
 
 def last_source() -> str:
@@ -374,21 +383,49 @@ def _race(text, sources, end):
 
 def translate(text: str, sources=None, deadline: float | None = None) -> str | None:
     """整段翻译，自动识别中英方向。没有译文时返回 None，原因看 last_status()。"""
-    _LOCAL.source, _LOCAL.status = "", "failed"
+    _LOCAL.source, _LOCAL.status, _LOCAL.error = "", "failed", ""
     text = (text or "").strip()
-    if deadline is None:
-        deadline = DEADLINE + min(len(text), MAX_TEXT_LENGTH) / 300
-    if not text or len(text) > MAX_TEXT_LENGTH or deadline <= 0:
+    if not text or len(text) > MAX_TEXT_LENGTH or (deadline is not None and deadline <= 0):
         return None
     custom = sources is not None
     with _LOCK:
         settings = _SETTINGS
+        if not custom and not settings["online"]:
+            return None
         cached = None if custom else _CACHE.get(text)
     if cached:
         translated, _LOCAL.source = cached
         _LOCAL.status = "ok" if translated else "unchanged"
         return translated or None
-    available = _usable(sources if custom else SOURCES)
+    if not custom and settings["openai_enabled"]:
+        _LOCAL.source = "OpenAI"
+        try:
+            result = openai_translation.translate(
+                text, "en" if _is_chinese(text) else "zh", api_key=openai_key.load_key(),
+                model=settings["openai_model"], timeout=deadline or 25.0,
+            ).strip()
+        except (openai_key.KeyStorageError, openai_translation.TranslationError) as exc:
+            _LOCAL.error = str(exc)
+            return None  # 即便失败也不把原文转发给其他服务
+        if _same(result, text):
+            result = ""
+    else:
+        best = _standard_translate(text, sources if custom else SOURCES, deadline or (DEADLINE + len(text) / 300))
+        if not best:
+            return None
+        _, _LOCAL.source, _, result = best
+    _LOCAL.status = "ok" if result else "unchanged"
+    if not custom and _LOCAL.source != FALLBACK:
+        with _LOCK:
+            if settings is _SETTINGS:
+                if len(_CACHE) >= CACHE_SIZE:
+                    _CACHE.clear()
+                _CACHE[text] = (result, _LOCAL.source)
+    return result or None
+
+
+def _standard_translate(text: str, sources, deadline: float):
+    available = _usable(sources)
     primary = [source for source in available if source[0] != FALLBACK]
     fallback = [source for source in available if source[0] == FALLBACK]
     if len(text.encode("utf-8")) > MYMEMORY_LIMIT * MYMEMORY_MAX_CHUNKS:
@@ -402,17 +439,7 @@ def translate(text: str, sources=None, deadline: float | None = None) -> str | N
         best = _race(text, fallback, end)
         if best and best[2] != "ok":
             best = None
-    if not best:
-        return None
-    _LOCAL.source = best[1]
-    _LOCAL.status = "ok" if best[2] == "ok" else "unchanged"
-    if not custom and best[1] != FALLBACK:
-        with _LOCK:
-            if settings is _SETTINGS:
-                if len(_CACHE) >= CACHE_SIZE:
-                    _CACHE.clear()
-                _CACHE[text] = (best[3], best[1])
-    return best[3] or None
+    return best
 
 
 def _warm_one(name: str) -> None:
@@ -429,7 +456,7 @@ def warm() -> None:
     """提前连好各个来源（选文字、按翻译快捷键时调用；30 秒内只做一次，不阻塞）。"""
     now = time.time()
     with _LOCK:
-        if now - _WARM["at"] < WARM_INTERVAL:
+        if not _SETTINGS["online"] or _SETTINGS["openai_enabled"] or now - _WARM["at"] < WARM_INTERVAL:
             return
         _WARM["at"] = now
     down = _down_now()

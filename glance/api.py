@@ -164,3 +164,23 @@ class Api:
 
     def self_check(self) -> None:
         _bg(self._app.self_check)
+
+
+class SettingsApi(Api):
+    """只有设置窗口可以管理密钥和调用测试接口。"""
+
+    def open_openai_keys(self) -> bool:
+        import webbrowser
+
+        return webbrowser.open("https://platform.openai.com/api-keys")
+
+    def openai_settings(self, action: str, key: str, model: str) -> dict:
+        from .openai_key import KeyStorageError
+        from .openai_translation import TranslationError
+
+        try:
+            return self._app.openai_settings(action, key, model)
+        except (KeyStorageError, TranslationError) as exc:
+            return {"ok": False, "error": str(exc)}
+        except Exception:
+            return {"ok": False, "error": "未能完成 OpenAI 设置，请重试。"}

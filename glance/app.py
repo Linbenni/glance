@@ -20,7 +20,7 @@ from pathlib import Path
 
 import requests
 
-from . import __version__, autostart, translate, win32
+from . import __version__, autostart, openai_key, openai_translation, translate, win32
 from .capture.clipboard import copy_selection_text, set_clipboard_text
 from .capture.geometry import place_card
 from .config import HOTKEY_LABELS, Config, apply_settings, hotkey_text
@@ -81,6 +81,7 @@ class App:
         self._cap_seq = 0
         self._word_tr: dict[str, tuple[str, str]] = {}  # 词典查不到的词的联网翻译缓存
         self._translate_lock = threading.Lock()
+        self._settings_lock = threading.Lock()
         self._translate_seq = 0
         # 划词按钮
         self._drag_start: tuple | None = None
@@ -100,7 +101,7 @@ class App:
         import webview
         log("=" * 40)
         log(f"[启动] 一瞥 {__version__}（数据目录 {DATA}{'，便携模式' if PORTABLE else ''}）")
-        translate.configure(self.cfg["baidu_appid"], self.cfg["baidu_key"])
+        self._configure_translation()
         threading.Thread(target=self._load_engine, daemon=True, name="engine").start()
         threading.Thread(target=self._start_capture, daemon=True, name="capture-start").start()
         self.hotkeys = HotkeyThread(lambda: dict(self.cfg["hotkeys"]), self.on_hotkey, log)
@@ -373,16 +374,19 @@ class App:
         if not self.can_translate_word(word):
             return None
         key = word.lower()
-        if key in self._word_tr:
-            return self._word_tr[key]
-        text = (translate.translate(word, deadline=4.0) or "").strip()
+        cache = self._word_tr
+        if key in cache:
+            return cache[key]
+        text = (translate.translate(word, deadline=12.0 if self.cfg.get("openai_enabled") else 4.0) or "").strip()
+        if cache is not self._word_tr:
+            return None  # 请求期间用户切换了翻译设置
         if not text or text.lower() == key:
             return None  # 翻不出来不缓存：下次再试
         result = (text, translate.last_source())
         if result[1] != translate.FALLBACK:
-            if len(self._word_tr) >= 500:
-                self._word_tr.clear()
-            self._word_tr[key] = result
+            if len(cache) >= 500:
+                cache.clear()
+            cache[key] = result
         return result
 
     def _fill_online(self, word: str, data: dict, box: tuple, manual: bool) -> None:
@@ -395,7 +399,7 @@ class App:
         if online:
             self.show_float(dict(data, online={"text": online[0], "source": online[1]}), box)
         elif manual or self.hover.pinned:
-            why = ("词典里没有这个词；多半是专有名词，不用翻译" if translate.last_status() == "unchanged"
+            why = translate.last_error() or ("词典里没有这个词；多半是专有名词，不用翻译" if translate.last_status() == "unchanged"
                    else "词典里没有这个词，联网翻译也没有结果")
             self.show_float(dict(data, online=None, status=data.get("status") or why), box)
         else:
@@ -671,7 +675,7 @@ class App:
         translated = translate.translate(text)
         result = {**payload, "loading": False, "translated": translated, "source": translate.last_source()}
         if not translated:
-            result["error"] = ("这段文字不用翻译：翻译服务原样返回了它（多半是专有名词、数字或代码）。"
+            result["error"] = translate.last_error() or ("这段文字不用翻译：翻译服务原样返回了它（多半是专有名词、数字或代码）。"
                                if translate.last_status() == "unchanged"
                                else "没取到译文：翻译服务暂时连不上或没有回应，稍后再试。")
         with self._translate_lock:
@@ -679,6 +683,45 @@ class App:
                 self.wm.call("translate", "render", result)
 
     # ================= 设置 =================
+    def _configure_translation(self) -> None:
+        translate.configure(self.cfg["baidu_appid"], self.cfg["baidu_key"],
+                            online=self.cfg["online_translate"], openai_enabled=self.cfg["openai_enabled"],
+                            openai_model=self.cfg["openai_model"])
+        self._word_tr = {}
+
+    def openai_settings(self, action: str, key: str, model: str) -> dict:
+        """测试仅发送示例句。密钥只用独立加密文件保存，不写入普通配置。"""
+        if action not in ("test", "enable", "disable", "clear"):
+            return {"ok": False, "error": "未知的翻译设置。"}
+        if action in ("test", "enable"):
+            if not self.cfg["online_translate"]:
+                return {"ok": False, "error": "请先打开联网翻译。"}
+            model = openai_translation.validate_model(model)
+            api_key = openai_translation.validate_key(key.strip() or openai_key.load_key())
+            if action == "test":
+                result = openai_translation.translate("Good morning.", "zh", api_key=api_key, model=model)
+                return {"ok": True, "message": "连接成功 · Good morning. → " + result.strip()[:100]}
+
+        with self._settings_lock:
+            prev = self.cfg["openai_enabled"], self.cfg["openai_model"]
+            self.cfg["openai_enabled"] = action == "enable"
+            if action == "enable":
+                self.cfg["openai_model"] = model
+            if not self.cfg.save():
+                self.cfg["openai_enabled"], self.cfg["openai_model"] = prev
+                return {"ok": False, "error": "配置保存失败，请检查数据文件夹权限。"}
+            try:
+                if action == "enable" and key.strip():
+                    openai_key.save_key(api_key)
+                elif action == "clear":
+                    openai_key.clear_key()
+            except openai_key.KeyStorageError:
+                self.cfg["openai_enabled"], self.cfg["openai_model"] = prev
+                self.cfg.save()
+                raise
+            self._configure_translation()
+        return {"ok": True, "settings": self.settings_payload()}
+
     def settings_payload(self) -> dict:
         counts = {b.path: len(b) for b in (self.engine.books if self.engine else [])}
         dicts = []
@@ -698,6 +741,9 @@ class App:
             "engine_ready": self.engine_ready.is_set(),
             "capture": cap,
             "data_dir": str(DATA),
+            "openai_key_saved": openai_key.has_key(),
+            "openai_enabled": self.cfg["openai_enabled"],
+            "openai_model": self.cfg["openai_model"],
             **{k: self.cfg.get(k) for k in (
                 "capture_mode", "capture_modifier", "hover_delay_ms", "capture_only_english",
                 "highlight_word", "selection_button", "selection_button_key", "online_translate",
@@ -707,13 +753,13 @@ class App:
         }
 
     def save_settings(self, payload: dict) -> dict:
-        changes, err = apply_settings(self.cfg, payload, valid_hotkey)
-        if err:
-            return {"ok": False, "error": err}
-        self.cfg.save()
-        if "translate" in changes:
-            translate.configure(self.cfg["baidu_appid"], self.cfg["baidu_key"])
-            self._word_tr.clear()
+        with self._settings_lock:
+            changes, err = apply_settings(self.cfg, payload, valid_hotkey)
+            if err:
+                return {"ok": False, "error": err}
+            self.cfg.save()
+            if "translate" in changes or "online_translate" in changes:
+                self._configure_translation()
         if "autostart" in changes:
             autostart.set_enabled(self.cfg["autostart"], log)
         if "hotkeys" in changes and self.hotkeys:
@@ -844,10 +890,15 @@ class App:
                 "hover": "鼠标停住取词", "off": "关闭"}[self.cfg["capture_mode"]]
         lines.append(f"鼠标取词: {mode}")
         lines.append(f"开机自启: {'开' if autostart.enabled() else '关'}")
-        t0 = time.time()
-        tr = translate.translate("This is a self check.")
-        lines.append(f"联网翻译: {'正常（' + translate.last_source() + '）' if tr else '不可用'} "
-                     f"({time.time() - t0:.1f} 秒)")
+        if not self.cfg["online_translate"]:
+            lines.append("联网翻译: 已关闭")
+        elif self.cfg["openai_enabled"]:
+            lines.append("联网翻译: 已选择 OpenAI，请在「翻译与发音」中手动测试连接。")
+        else:
+            t0 = time.time()
+            tr = translate.translate("This is a self check.")
+            lines.append(f"联网翻译: {'正常（' + translate.last_source() + '）' if tr else '不可用'} "
+                         f"({time.time() - t0:.1f} 秒)")
         lines += ["", f"日志文件: {LOG_FILE}"]
         report = "\n".join(lines)
         try:

@@ -19,6 +19,8 @@
   "selection_button": true,
   "selection_button_key": "ctrl",
   "online_translate": true,
+  "openai_enabled": false,
+  "openai_model": "gpt-4.1-mini",
   "baidu_appid": "",
   "baidu_key": "",
   "accent": "us",
