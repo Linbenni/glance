@@ -48,7 +48,7 @@ class WindowManager:
         self._focus_before: int = 0
 
     # ---------- 创建 ----------
-    def create(self, name: str):
+    def create(self, name: str, *, visible: bool = False):
         import webview
         w = self.wins[name]
         with self._create_lock:
@@ -56,7 +56,7 @@ class WindowManager:
                 return w
             title, width, height, frameless, focus, _eager = SPECS[name]
             kw = dict(title=title, url=self.server.page(name), js_api=self.api,
-                      width=width, height=height, hidden=True, frameless=frameless,
+                      width=width, height=height, hidden=not visible, frameless=frameless,
                       on_top=True, background_color="#FFFFFF", text_select=True)
             if not focus:
                 kw["focus"] = False

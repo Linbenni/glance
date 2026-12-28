@@ -144,12 +144,20 @@
     $("content").scrollTop = 0;
   }
 
+  var requestId = 0;
   function search(word, record) {
     word = String(word || "").trim();
     if (!word) return;
+    var id = ++requestId;
+    clearTimeout(autoTimer);
     if (q.value.trim() !== word) q.value = word;
     $("clear").style.display = "";
     WW.api().search(word, record !== false).then(function (r) {
+      if (id !== requestId) return;
+      if (r.loading) {
+        r.status = "词典正在加载，稍后会自动查词…";
+        autoTimer = setTimeout(function () { search(word, record); }, 450);
+      }
       render(r);
       if (side.querySelector(".title span") && side.querySelector(".title span").textContent === "最近查过") showHistory();
       else markCurrent();
@@ -163,6 +171,7 @@
   }
 
   q.addEventListener("input", function () {
+    requestId++;
     var v = q.value.trim();
     $("clear").style.display = v ? "" : "none";
     clearTimeout(timer); clearTimeout(autoTimer);
@@ -186,10 +195,10 @@
       search(q.value, true);
       q.select();
     } else if (e.key === "Escape" && q.value) {
-      e.preventDefault(); q.value = ""; $("clear").style.display = "none"; showHistory();
+      e.preventDefault(); q.value = ""; q.dispatchEvent(new Event("input"));
     }
   });
-  $("clear").addEventListener("click", function () { q.value = ""; $("clear").style.display = "none"; q.focus(); showHistory(); });
+  $("clear").addEventListener("click", function () { q.value = ""; q.dispatchEvent(new Event("input")); q.focus(); });
   side.addEventListener("click", function (e) {
     if (e.target.id === "clearHist") { WW.api().clear_history().then(showHistory); return; }
     var b = e.target.closest(".item"); if (b) search(sugg[parseInt(b.getAttribute("data-i"), 10)], true);

@@ -15,12 +15,12 @@ OLD_NAMES = ("暖词取词助手",)  # 改名前的自启项，启动时清掉
 def command() -> str:
     """自启要执行的命令：用当前正在运行的解释器 / exe。"""
     if FROZEN:
-        return f'"{sys.executable}"'
+        return f'"{sys.executable}" --background'
     exe = Path(sys.executable)
     pythonw = exe.with_name("pythonw.exe")
     if pythonw.exists():
         exe = pythonw
-    return f'"{exe}" "{BASE / "main.py"}"'
+    return f'"{exe}" "{BASE / "main.py"}" --background'
 
 
 def current() -> str | None:

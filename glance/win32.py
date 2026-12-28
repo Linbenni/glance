@@ -228,23 +228,31 @@ def set_foreground(hwnd) -> None:
 # ---------------- 单实例 ----------------
 QUIT_EVENT = "GlanceHelper_QuitEvent_v1"
 SHOW_EVENT = "GlanceHelper_ShowLookup_v1"
+kernel32.CreateMutexW.restype = wt.HANDLE
+kernel32.CloseHandle.argtypes = [wt.HANDLE]
 kernel32.CreateEventW.restype = ctypes.c_void_p
 kernel32.OpenEventW.restype = ctypes.c_void_p
 kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
 
 
 def single_instance() -> bool:
-    kernel32.CreateMutexW(None, False, "GlanceHelper_SingleInstance")
-    return kernel32.GetLastError() != 183  # ERROR_ALREADY_EXISTS
+    handle = kernel32.CreateMutexW(None, False, "GlanceHelper_SingleInstance")
+    if not handle:
+        raise ctypes.WinError()
+    if kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+        # 不能在等待重启时自己持有旧锁，否则旧进程退出后也不能重新申请。
+        kernel32.CloseHandle(handle)
+        return False
+    return True  # 成功创建的句柄由 Windows 在进程退出时释放
 
 
 def signal_event(name: str) -> bool:
     h = kernel32.OpenEventW(0x0002, False, name)  # EVENT_MODIFY_STATE
     if not h:
         return False
-    kernel32.SetEvent(ctypes.c_void_p(h))
+    sent = kernel32.SetEvent(ctypes.c_void_p(h))
     kernel32.CloseHandle(ctypes.c_void_p(h))
-    return True
+    return bool(sent)
 
 
 def wait_event_loop(name: str, on_signal, should_stop) -> None:

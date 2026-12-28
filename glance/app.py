@@ -51,7 +51,8 @@ def card_brief(card: dict, limit: int = 80) -> str:
 
 
 class App:
-    def __init__(self):
+    def __init__(self, show_lookup: bool = False):
+        self.show_lookup = show_lookup
         self.cfg = Config(log=log)
         self.vocab = Vocab(VOCAB_PATH, log)
         self.history = History(HISTORY_PATH, log)
@@ -107,9 +108,6 @@ class App:
         threading.Thread(target=self._tray, daemon=True, name="tray").start()
         threading.Thread(target=win32.wait_event_loop, daemon=True,
                          args=(win32.QUIT_EVENT, lambda: os._exit(0), lambda: self.quit)).start()
-        threading.Thread(target=win32.wait_event_loop, daemon=True,
-                         args=(win32.SHOW_EVENT, lambda: self.open_lookup(""), lambda: self.quit)).start()
-        threading.Thread(target=self._after_start, daemon=True).start()
         autostart.sync(self.cfg["autostart"], log)
         try:
             from .overlay import Highlight
@@ -119,7 +117,13 @@ class App:
         # 取词后自动发音是程序触发的，不是用户点的：要放开网页的「自动播放」限制，否则播不出声
         os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
             "--disable-features=ElasticOverscroll --autoplay-policy=no-user-gesture-required")
+        # 手动启动立即显示查词窗。词典索引、取词和托盘仍在后台独立加载。
+        if self.show_lookup and self.cfg.get("dictionaries"):
+            self.wm.create("lookup", visible=True)
         self.wm.create_eager()
+        threading.Thread(target=win32.wait_event_loop, daemon=True,
+                         args=(win32.SHOW_EVENT, lambda: self.open_lookup(""), lambda: self.quit)).start()
+        threading.Thread(target=self._after_start, daemon=True).start()
         webview.start(debug=bool(self.cfg.get("debug")))
         while not self.quit:  # 界面线程退出后仍保持托盘运行，直到从托盘退出
             time.sleep(0.5)
@@ -265,6 +269,7 @@ class App:
             return out
         if not self.engine_ready.wait(0.05) or self.engine is None:
             out["status"] = "词典还在加载，请稍等几秒"
+            out["loading"] = True
             return out
         if not self.engine.books:
             out["status"] = "还没有词典：在设置里一键下载 ECDICT，或添加 .mdx 词典"
@@ -907,14 +912,22 @@ class App:
 
 def main() -> None:
     migrate_old_data(log)
-    if "--force" in sys.argv or "--restart" in sys.argv:
-        if win32.signal_event(win32.QUIT_EVENT):
-            log("[重启] 已通知旧实例退出")
-            time.sleep(2.0)
-    elif not win32.single_instance():
-        log("[启动] 已有实例在运行，唤出查词窗")
-        win32.user32.AllowSetForegroundWindow(-1)
-        win32.signal_event(win32.SHOW_EVENT)
-        return
-    App().run()
+    background = "--background" in sys.argv
+    restart = "--force" in sys.argv or "--restart" in sys.argv
+    if restart and win32.signal_event(win32.QUIT_EVENT):
+        log("[重启] 已通知旧实例退出")
+    # 重启也必须取得单实例锁。旧进程可能尚未退出，或尚未创建查词窗的唤起事件。
+    for _ in range(40):
+        if win32.single_instance():
+            App(show_lookup=not background).run()
+            return
+        if background and not restart:
+            return
+        if not restart:
+            win32.user32.AllowSetForegroundWindow(-1)
+            if win32.signal_event(win32.SHOW_EVENT):
+                log("[启动] 已通知正在运行的一瞥显示查词窗")
+                return
+        time.sleep(0.1)
+    log("[启动] 旧实例仍在运行，未能启动或唤出查词窗")
 
