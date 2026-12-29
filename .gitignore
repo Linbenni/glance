@@ -8,6 +8,7 @@ __pycache__/
 # 用户数据（不含在仓库里）
 config.json
 openai.key
+openai-*.key
 生词本.json
 logs/
 cache/
@@ -27,5 +28,9 @@ desktop.ini
 build/
 dist/
 *.spec
+native/*.dll
+native/*.lib
+native/*.exp
+native/*.pdb
 .pytest_cache/
 portable.txt

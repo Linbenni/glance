@@ -89,3 +89,29 @@ def test_oxford_webview_layout(example):
             assert page.locator(".cl").inner_text() == "ordinary entry"
         browser.close()
     assert not errors
+
+
+def test_lookup_caption_and_book_labels(example):
+    playwright = pytest.importorskip("playwright.sync_api")
+    server, _ = example
+    with playwright.sync_playwright() as p:
+        browser = p.chromium.launch(channel="msedge", headless=True)
+        page = browser.new_page()
+        page.goto(server.page("lookup"))
+        assert page.evaluate("""() => {
+            const entries = [{name: "牛津测试_V2.3.2版", head: "set"},
+                             {name: "牛津测试_V2.3.2版", head: "sett"},
+                             {name: "牛津测试_V3.1.2版", head: "set"},
+                             {name: "Sample", head: "a"}, {name: "Sample", head: "a"}];
+            return entries.map((_, i) => WW.bookLabel(entries, i));
+        }""") == ["牛津 2.3.2 · set", "牛津 2.3.2 · sett", "牛津 3.1.2", "Sample · a 1", "Sample · a 2"]
+        for width in (485, 780, 1270):
+            page.set_viewport_size({"width": width, "height": 680})
+            assert page.locator("#caption #tools button").count() == 4
+            assert page.evaluate("""() => {
+                const rect = q => document.querySelector(q).getBoundingClientRect();
+                const tools = rect("#tools"), controls = rect(".window-buttons");
+                return tools.left >= rect(".brand").right && tools.right <= controls.left
+                    && tools.bottom <= rect("header").top && controls.right <= innerWidth;
+            }""")
+        browser.close()

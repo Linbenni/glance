@@ -6,14 +6,31 @@
 <link rel="stylesheet" href="theme.css">
 <style>
   html, body { height: 100%; overflow: hidden; }
-  #app { height: 100vh; display: grid; grid-template-rows: auto 1fr; }
-  header { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--border); }
+  #app { height: 100vh; display: grid; grid-template-rows: auto auto minmax(0, 1fr); }
+  #caption { height: 38px; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; background: var(--bg); }
+  .brand { display: flex; gap: 8px; align-items: center; padding-left: 15px; font-size: 13px; font-weight: 600; }
+  .brand svg { width: 19px; color: var(--accent); }
+  #tools, .window-buttons { display: flex; align-items: center; }
+  #tools { gap: 4px; }
+  #tools button, .window-buttons button { display: inline-flex; align-items: center; justify-content: center;
+    gap: 6px; height: 28px; border: none; padding: 0 10px; color: var(--text-2); background: transparent;
+    border-radius: 6px; cursor: pointer; font-size: 13px; }
+  #tools button:disabled { cursor: default; color: var(--text-3); }
+  #tools button:enabled { color: var(--accent-text); }
+  #tools button:hover:enabled { background: var(--accent-soft); }
+  .window-buttons { justify-self: end; }
+  .window-buttons button { border-radius: 0; height: 38px; width: 44px; padding: 0; }
+  .window-buttons button:hover { background: var(--hover); }
+  #dismiss:hover { background: #c42b1c; color: white; }
+  .window-buttons svg { width: 12px; height: 12px; }
+  #maximize[data-zoom="true"] .square, #maximize:not([data-zoom="true"]) .restore { display: none; }
+  header { display: flex; align-items: center; gap: 8px; padding: 5px 14px 11px; border-bottom: 1px solid var(--border); }
   .search { flex: 1; position: relative; display: flex; align-items: center; }
   .search svg.i { position: absolute; left: 11px; color: var(--text-3); width: 17px; height: 17px; pointer-events: none; }
   .search input { width: 100%; height: 38px; padding: 0 36px 0 36px; font-size: 15px; border-radius: 9px; background: var(--surface); border-color: transparent; }
   .search input:focus { background: var(--bg); }
   .search .clear { position: absolute; right: 5px; }
-  main { display: grid; grid-template-columns: 210px 1fr; min-height: 0; }
+  main { display: grid; grid-template-columns: clamp(124px, 24vw, 210px) minmax(0, 1fr); min-height: 0; }
   aside { border-right: 1px solid var(--border); overflow-y: auto; padding: 8px 6px; }
   aside .title { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--text-3); padding: 4px 8px 6px; }
   aside .title a { font-size: 12px; color: var(--text-3); }
@@ -22,11 +39,13 @@
   aside .item:hover { background: var(--hover); }
   aside .item.on { background: var(--accent-soft); color: var(--accent-text); }
   #content { overflow-y: auto; min-width: 0; position: relative; }
-  #jump { position: sticky; top: 0; z-index: 2; display: flex; gap: 4px; padding: 8px 22px; background: var(--bg);
-    border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
+  #jump { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 22px; background: var(--bg);
+    border-bottom: 1px solid var(--border); max-height: 112px; overflow: auto; }
   #jump:empty { display: none; }
   #jump button { border: 0; background: var(--surface); color: var(--text-2); padding: 3px 10px; border-radius: 6px; font-size: 12px; cursor: pointer; white-space: nowrap; }
+  #jump button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
   #jump button:hover { color: var(--text); background: var(--surface-2); }
+  #jump button[aria-current] { color: var(--accent-text); background: var(--accent-soft); }
   .block { padding: 18px 22px; }
   .block + .block { border-top: 1px solid var(--border); }
   #cardBox .wc-word { font-size: calc(30px * var(--scale)); }
@@ -44,10 +63,31 @@
   .dym { margin-top: 12px; color: var(--text-2); }
   .dym a { display: inline-block; margin: 4px 12px 0 0; font-size: 15px; }
   .zoom { display: inline-flex; align-items: center; }
+  .deferred { min-height: 92px; color: var(--text-3); font-size: 13px; }
+  .deferred[data-long], .preparing { min-height: 74vh; }
+  .deferred .retry { color: var(--accent-text); cursor: pointer; border: none; background: none; }
+  @media (max-width: 615px) {
+    #tools span { display: none; }
+    #tools button { padding: 0 8px; }
+    .window-buttons button { width: 35px; }
+    .block { padding: 14px; }
+    #jump { padding-left: 12px; }
+  }
 </style>
 </head>
 <body>
 <div id="app">
+  <div id="caption">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" fill="none" aria-hidden="true"><path d="M2.5 5.5Q7 4 12 7q5-3 9.5-1.5v14Q17 18 12 21q-5-3-9.5-1.5zM12 7v14"/></svg>一瞥
+    </div>
+    <div id="tools" role="toolbar" aria-label="选中文字后操作"></div>
+    <div class="window-buttons">
+      <button id="minimize" title="最小化" aria-label="最小化"><svg viewBox="0 0 12 12" stroke="currentColor"><path d="M1 6.5h10"/></svg></button>
+      <button id="maximize" title="最大化" aria-label="最大化"><svg viewBox="0 0 12 12" stroke="currentColor" fill="none"><rect class="square" x="1.5" y="1.5" width="9" height="9"/><path class="restore" d="M3.5 3.5v-2h7v7h-2m-7-5h7v7h-7z"/></svg></button>
+      <button id="dismiss" title="关闭窗口，保留后台取词" aria-label="关闭"><svg viewBox="0 0 12 12" stroke="currentColor"><path d="m1 1 10 10M1 11 11 1"/></svg></button>
+    </div>
+  </div>
   <header>
     <div class="search">
       <svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg>
@@ -101,7 +141,11 @@
         return '<button class="item' + (on ? " on" : "") + '" data-i="' + i + '">' + WW.esc(w) + "</button>";
       }).join("");
   }
-  function showHistory() { WW.api().recent().then(function (r) { renderSide(r, "最近查过", true); }); }
+  var sideVersion = 0;
+  function showHistory() {
+    var v = ++sideVersion;
+    WW.api().recent().then(function (r) { if (v === sideVersion) renderSide(r, "最近查过", true); });
+  }
   function markSel() {
     side.querySelectorAll(".item").forEach(function (el, i) { el.classList.toggle("on", i === sel); });
     var el = side.querySelector(".item.on"); if (el) el.scrollIntoView({ block: "nearest" });
@@ -113,7 +157,77 @@
       '<button class="icon-btn" data-act="copy" title="复制单词">' + WW.icon("copy") + "</button>";
   }
 
+  // 已构建的 Shadow DOM 有成本，保留最近的少量词条。换词典或切换样式时不复用旧排版。
+  var pageCache = new Map(), positions = new Map(), previousKey, observer, currentSlots = [];
+  var pinnedJump = null, scrollArea = $("content");
+  // 前一本词典的图片、字体或延后加载的正文改变高度时，仍对准刚点的标签。
+  function alignJump() {
+    if (!pinnedJump || !pinnedJump.isConnected) return;
+    scrollArea.scrollTop = Math.max(0, pinnedJump.offsetTop - jump.offsetHeight);
+  }
+  function releaseJump() { pinnedJump = null; }
+  var resize = new ResizeObserver(alignJump);
+  resize.observe(body);
+  ["wheel", "touchstart", "pointerdown", "keydown"].forEach(function (event) {
+    document.addEventListener(event, releaseJump, {passive:true});
+  });
+  function markTab() {
+    var top = scrollArea.scrollTop + jump.offsetHeight + 5;
+    var active = "cardBox";
+    currentSlots.forEach(function (slot) {
+      if (slot.host.parentElement && slot.host.parentElement.offsetTop <= top) active = "d" + slot.i;
+    });
+    jump.querySelectorAll("button").forEach(function (b) {
+      if (b.dataset.jump === active) b.setAttribute("aria-current", "true");
+      else b.removeAttribute("aria-current");
+    });
+  }
+  scrollArea.addEventListener("scroll", markTab, {passive:true});
+  function retain(map, key, value, limit) {
+    map.delete(key); map.set(key, value);
+    while (map.size > limit) map.delete(map.keys().next().value);
+  }
+  function loadEntry(slot) {
+    if (!slot || slot.busy || slot.done || !slot.host.isConnected) return;
+    slot.busy = true;
+    var r = current, i = slot.i, host = slot.host;
+    var cached = pageCache.get(slot.key);
+    if (cached && r.entries[i].lazy) {
+      host.replaceWith(cached);
+      WW.awaitStyles(cached);
+      slot.done = true; slot.host = cached;
+      retain(pageCache, slot.key, cached, 12);
+      return;
+    }
+    function finish(e) {
+      if (r !== current || !host.isConnected) return;
+      if (!e) { failed(); return; }
+      host.classList.remove("deferred");
+      host.style.removeProperty("min-height");
+      host.textContent = "";
+      WW.entry(host, e, { word: search, headword: r.card.word });
+      slot.done = true;
+      retain(pageCache, slot.key, host, 12);
+    }
+    function failed() {
+      if (!host.isConnected) return;
+      slot.busy = false;
+      host.innerHTML = '<button class="retry" data-retry="' + i + '">加载失败，点击重试</button>';
+    }
+    if (!r.entries[i].lazy) { finish(r.entries[i]); return; }
+    WW.loadEntry(r, i).then(finish).catch(failed);
+  }
+
   function render(r) {
+    var scroll = $("content");
+    if (observer) observer.disconnect();
+    releaseJump();
+    if (previousKey) retain(positions, previousKey, {
+      top: scroll.scrollTop, heights: currentSlots.map(function (slot) { return slot.host.offsetHeight; })
+    }, 12);
+    currentSlots = [];
+    previousKey = JSON.stringify([r.generation, r.query, WW.prefs.entry_style]);
+    var restore = positions.get(previousKey);
     current = r;
     saved = !!r.saved;
     var card = r.card;
@@ -130,35 +244,86 @@
     }
     h += "</article>";
     (r.entries || []).forEach(function (e, i) {
-      h += '<article class="block" id="d' + i + '"><div class="dict-name"><span>' + WW.esc(e.name) + '</span><span class="grow"></span>' +
+      h += '<article class="block" id="d' + i + '"><div class="dict-name"><span>' + WW.esc(e.name) +
+        (e.head && e.head !== card.word ? " · " + WW.esc(e.head) : "") + '</span><span class="grow"></span>' +
         '<a class="style-toggle" data-act="style">' + (WW.prefs.entry_style === "original" ? "清晰排版" : "原版排版") + "</a>" +
         '</div><div class="rich-host" id="rh' + i + '"></div></article>';
     });
     body.innerHTML = h;
+    observer = new IntersectionObserver(function (items, self) {
+      if (self !== observer) return;
+      items.forEach(function (item) {
+        if (!item.isIntersecting) return;
+        self.unobserve(item.target);
+        loadEntry(currentSlots[Number(item.target.dataset.slot)]);
+      });
+    }, {root: scroll, rootMargin: "0px 0px 160px 0px"});
     (r.entries || []).forEach(function (e, i) {
-      WW.entry($("rh" + i), e, { word: search, headword: card.word });
+      var host = $("rh" + i), key = previousKey + i;
+      var slot = {i:i, key:key, host:host};
+      currentSlots.push(slot);
+      if (e.lazy) {
+        host.dataset.slot = i;
+        if (e.long) host.dataset.long = "true";
+        if (restore && restore.heights[i] > 0) host.style.minHeight = restore.heights[i] + "px";
+        host.classList.add("deferred");
+        host.textContent = "正在加载词条…";
+        if (i === 0 && !e.long && !(restore && restore.top)) {
+          // 短词的第一个词条通常就在首屏，不额外等一个可见性通知周期。
+          queueMicrotask(function () { loadEntry(slot); });
+        } else observer.observe(host);
+      } else loadEntry(slot);
     });
     var chips = (r.entries || []).length ? ['<button data-jump="cardBox">简明</button>'].concat(
-      r.entries.map(function (e, i) { return '<button data-jump="d' + i + '">' + WW.esc(e.name) + "</button>"; })) : [];
+      r.entries.map(function (e, i) {
+        return '<button data-jump="d' + i + '" title="' + WW.esc(e.name + " · " + e.head) + '">' +
+          WW.esc(WW.bookLabel(r.entries, i)) + "</button>";
+      })) : [];
     jump.innerHTML = chips.join("");
-    $("content").scrollTop = 0;
+    scroll.scrollTop = restore ? restore.top : 0;
+    markTab();
   }
 
-  var requestId = 0;
+  var requestId = 0, correctTimer;
+  WW.engineChanged = function (generation) {
+    pageCache.clear(); positions.clear();
+    previousKey = null;
+    if (current && current.generation !== generation && q.value.trim()) search(q.value, false);
+  };
   function search(word, record) {
     word = String(word || "").trim();
     if (!word) return;
     var id = ++requestId;
-    clearTimeout(autoTimer);
-    if (q.value.trim() !== word) q.value = word;
+    clearTimeout(autoTimer); clearTimeout(correctTimer);
+    if (q.value.trim() !== word) {
+      q.value = word;
+      clearTimeout(timer);
+      var seq = ++sideVersion;
+      if (WW.api().suggest && !side.querySelector(".title span")) {
+        WW.api().suggest(word).then(function (list) {
+          if (seq === sideVersion && q.value.trim() === word) { renderSide(list, "联想", false); markCurrent(); }
+        });
+      }
+    }
     $("clear").style.display = "";
-    WW.api().search(word, record !== false).then(function (r) {
+    var api = WW.api();
+    var result = api.preview ? api.preview(word, record !== false) : api.search(word, record !== false);
+    result.then(function (r) {
       if (id !== requestId) return;
       if (r.loading) {
         r.status = "词典正在加载，稍后会自动查词…";
-        autoTimer = setTimeout(function () { search(word, record); }, 450);
+        autoTimer = setTimeout(function () { search(word, record); }, 180);
       }
       render(r);
+      if (api.spellings && r.card && !r.card.found && /[a-z]/i.test(word) && word.length >= 3) {
+        correctTimer = setTimeout(function () {
+          if (id !== requestId) return;
+          api.spellings(word, r.generation).then(function (list) {
+            if (id !== requestId || !list.length) return;
+            r.did_you_mean = list; render(r);
+          });
+        }, record === false ? 220 : 0);
+      }
       if (side.querySelector(".title span") && side.querySelector(".title span").textContent === "最近查过") showHistory();
       else markCurrent();
     });
@@ -172,14 +337,17 @@
 
   q.addEventListener("input", function () {
     requestId++;
+    var seq = ++sideVersion;
     var v = q.value.trim();
     $("clear").style.display = v ? "" : "none";
-    clearTimeout(timer); clearTimeout(autoTimer);
+    clearTimeout(timer); clearTimeout(autoTimer); clearTimeout(correctTimer);
     if (!v) { showHistory(); return; }
     timer = setTimeout(function () {
-      WW.api().suggest(v).then(function (list) { renderSide(list, "联想", false); markCurrent(); });
+      WW.api().suggest(v).then(function (list) {
+        if (seq === sideVersion && q.value.trim() === v) { renderSide(list, "联想", false); markCurrent(); }
+      });
     }, 60);
-    autoTimer = setTimeout(function () { search(v, false); }, 320);  // 输入即查（不记入历史）
+    autoTimer = setTimeout(function () { search(v, false); }, 125);
   });
   q.addEventListener("keydown", function (e) {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -189,7 +357,8 @@
       markSel();
       q.value = sugg[sel];
       clearTimeout(autoTimer);
-      autoTimer = setTimeout(function () { search(sugg[sel], false); }, 120);
+      requestId++;
+      autoTimer = setTimeout(function () { search(sugg[sel], false); }, 65);
     } else if (e.key === "Enter") {
       e.preventDefault(); clearTimeout(autoTimer);
       search(q.value, true);
@@ -206,18 +375,27 @@
   jump.addEventListener("click", function (e) {
     var b = e.target.closest("[data-jump]"); if (!b) return;
     var el = $(b.getAttribute("data-jump"));
-    $("content").scrollTo({ top: el.offsetTop - jump.offsetHeight, behavior: "smooth" });
+    if (!el) return;
+    if (/^d\d+$/.test(el.id)) loadEntry(currentSlots[Number(el.id.slice(1))]);
+    pinnedJump = el; alignJump(); markTab();
   });
   body.addEventListener("click", function (e) {
+    var retry = e.target.closest("[data-retry]");
+    if (retry) { loadEntry(currentSlots[Number(retry.dataset.retry)]); return; }
     var t = e.target.closest("[data-act]"); if (!t || !current) return;
     var act = t.getAttribute("data-act"), word = (current.card && current.card.word) || current.query;
     if (act === "say") WW.sayWord(current.card || { word: word }, t.getAttribute("data-accent"), t);
     else if (act === "word") search(t.getAttribute("data-word"), true);
     else if (act === "copy") { WW.api().copy(word); WW.toast("已复制 " + word); }
     else if (act === "style") {
-      var top = $("content").scrollTop;
+      var target = t.closest("article").id, rendered = current;
       WW.api().set_entry_style(WW.prefs.entry_style === "original" ? "clear" : "original").then(function (p) {
-        WW.setPrefs(p); render(current); $("content").scrollTop = top;
+        WW.setPrefs(p);
+        if (current !== rendered) return;
+        render(current);
+        pinnedJump = $(target);
+        loadEntry(currentSlots[Number(target.slice(1))]);
+        alignJump(); markTab();
       });
     }
     else if (act === "star") {
@@ -238,7 +416,38 @@
   $("zoomIn").addEventListener("click", function () { zoom(0.1); });
   $("vocabBtn").addEventListener("click", function () { WW.api().open_vocab(); });
   $("setBtn").addEventListener("click", function () { WW.api().open_settings(); });
-  WW.selectionTool(function (t) { search(t, true); });
+  WW.selectionTool(function (t) { search(t, true); }, $("tools"));
+
+  function showZoomed(v) {
+    $("maximize").dataset.zoom = String(!!v);
+    $("maximize").title = v ? "还原" : "最大化";
+    $("maximize").setAttribute("aria-label", $("maximize").title);
+  }
+  function frame(action) {
+    var api = WW.api();
+    if (api && api.frame_action) api.frame_action(action).then(showZoomed);
+  }
+  $("minimize").onclick = function () { frame("minimize"); };
+  $("maximize").onclick = function () { frame("maximize"); };
+  $("dismiss").onclick = function () { WW.api().close("lookup"); };
+  var dragOrigin, zoomTimer;
+  $("caption").addEventListener("dblclick", function (e) {
+    if (!e.target.closest("button, #tools")) frame("maximize");
+  });
+  $("caption").addEventListener("mousedown", function (e) {
+    if (!e.button && !e.target.closest("button, #tools")) dragOrigin = [e.screenX, e.screenY];
+  });
+  document.addEventListener("mousemove", function (e) {
+    if (!dragOrigin) return;
+    if (!(e.buttons & 1)) { dragOrigin = null; return; }
+    if (Math.hypot(e.screenX - dragOrigin[0], e.screenY - dragOrigin[1]) > 3) {
+      dragOrigin = null; frame("drag");
+    }
+  });
+  document.addEventListener("mouseup", function () { dragOrigin = null; });
+  window.addEventListener("resize", function () {
+    clearTimeout(zoomTimer); zoomTimer = setTimeout(function () { frame("state"); }, 120);
+  });
 
   WW.open = function (d) {
     d = d || {};

@@ -168,7 +168,7 @@ def test_show_translate_explains_missing_translation(monkeypatch):
         _translate_lock=threading.Lock(), _translate_seq=0, hover=SimpleNamespace(visible=False),
         cfg={"online_translate": True}, engine=None, prefs=lambda: {},
         wm=SimpleNamespace(call=lambda name, func, data: rendered.append(data), show_window=lambda name: None))
-    monkeypatch.setattr(translate, "translate", lambda t: None)
+    monkeypatch.setattr(translate, "translate", lambda t, **kwargs: None)
     monkeypatch.setattr(translate, "last_source", lambda: "必应翻译")
     monkeypatch.setattr(translate, "last_status", lambda: "unchanged")
     app.App.show_translate(fake, "ChatGPT")
@@ -176,6 +176,6 @@ def test_show_translate_explains_missing_translation(monkeypatch):
     monkeypatch.setattr(translate, "last_status", lambda: "failed")
     app.App.show_translate(fake, "hello world")
     assert "没取到译文" in rendered[-1]["error"]
-    monkeypatch.setattr(translate, "translate", lambda t: "你好，世界")
+    monkeypatch.setattr(translate, "translate", lambda t, **kwargs: "你好，世界")
     app.App.show_translate(fake, "hello world")
     assert rendered[-1]["translated"] == "你好，世界" and "error" not in rendered[-1]

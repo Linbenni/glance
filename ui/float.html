@@ -86,12 +86,15 @@
     tabs.classList.remove("hidden");
     var h = '<button data-tab="-1" class="' + (tab < 0 ? "on" : "") + '">简明</button>';
     entries.forEach(function (e, i) {
-      h += '<button data-tab="' + i + '" class="' + (tab === i ? "on" : "") + '">' + WW.esc(e.name) + "</button>";
+      h += '<button data-tab="' + i + '" title="' + WW.esc(e.name + " · " + e.head) +
+        '" class="' + (tab === i ? "on" : "") + '">' + WW.esc(WW.bookLabel(entries, i)) + "</button>";
     });
     h += '<span class="grow"></span>' + (tab >= 0
       ? '<button data-style="1" title="切换清晰排版 / 词典原版排版">' + (WW.prefs.entry_style === "original" ? "清晰排版" : "原版排版") + "</button>"
       : '<span class="hint">Esc 关闭</span>');
     tabs.innerHTML = h;
+    var active = tabs.querySelector("button.on");
+    if (active) active.scrollIntoView({block:"nearest", inline:"nearest"});
   }
 
   function showTab(i) {
@@ -99,14 +102,37 @@
     $("card").classList.toggle("hidden", i >= 0);
     $("rich").classList.toggle("hidden", i < 0);
     if (i >= 0) {
-      var e = data.entries[i];
-      WW.entry($("richHost"), e, { word: function (w) { WW.api().float_word(w); }, headword: data.card && data.card.word });
+      var e = data.entries[i], origin = data;
+      if (e.lazy) {
+        $("richHost").replaceWith($("richHost").cloneNode(false));
+        $("richHost").textContent = "正在加载词条…";
+        function failed() {
+          if (origin === data && tab === i) $("richHost").textContent = "词典已更新，请重新取词。";
+        }
+        WW.loadEntry(data, i).then(function (entry) {
+          if (!entry) { failed(); return; }
+          if (origin !== data) return;
+          data.entries[i] = entry;
+          if (tab === i) { showTab(i); resize(); setTimeout(resize, 200); }
+        }).catch(failed);
+      } else {
+        WW.entry($("richHost"), e, { word: function (w) { WW.api().float_word(w); }, headword: data.card && data.card.word });
+      }
     }
     renderTabs();
     $("scroll").scrollTop = 0;
   }
 
   function resize() { WW.api().float_resize(naturalHeight()); }
+
+  WW.wordProgress = function (d) {
+    if (!data || !data.online || !data.online.loading || data.captureId !== d.captureId) return;
+    var line = $("card").querySelector(".notfound, .online");
+    if (!line) return;
+    line.className = "online";
+    line.textContent = d.text;
+    resize();
+  };
 
   WW.render = function (d) {
     data = d || {};

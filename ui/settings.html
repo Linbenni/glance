@@ -58,8 +58,14 @@
   #aiState { margin-left: auto; padding: 2px 9px; border-radius: 12px; font-size: 12px; background: var(--surface); color: var(--text-2); }
   #aiState.on { background: var(--accent-soft); color: var(--accent-text); }
   #ai p { color: var(--text-3); font-size: 12.5px; margin: 6px 0 12px; line-height: 1.55; }
-  #ai label { display: grid; align-items: center; grid-template-columns: 84px 1fr; font-weight: 500; font-size: 13px; margin: 9px 0; }
-  #ai input { width: 100%; min-width: 0; font-weight: 400; }
+  #ai label { display: grid; align-items: center; grid-template-columns: 84px minmax(0, 1fr); font-weight: 500; font-size: 13px; margin: 8px 0; }
+  #ai input, #ai select, #ai textarea { width: 100%; min-width: 0; font-weight: 400; }
+  #ai .pair { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+  #ai .pair label { flex: 1; margin: 0; min-width: 195px; }
+  #ai .pair .live { flex: none; display: flex; gap: 6px; min-width: auto; cursor: pointer; }
+  #ai input[type=checkbox] { accent-color: var(--accent); margin: 0; width: 15px; height: 15px; }
+  #ai summary { margin: 12px 0 0; color: var(--text-2); cursor: pointer; font-size: 13px; }
+  #onlineHint { overflow-wrap: anywhere; }
   #ai .actions { margin-top: 14px; justify-content: flex-end; }
   #aiClear, #aiGetKey { border: 0; color: var(--danger); background: none; cursor: pointer; padding: 4px 0; margin-right: auto; font-size: 12.5px; }
   #aiGetKey { color: var(--accent-text); }
@@ -75,6 +81,7 @@
     #app { grid-template-columns: 124px minmax(0, 1fr); }
     #main { padding: 16px 12px; }
     #ai label { grid-template-columns: 1fr; gap: 4px; }
+    #ai .pair { gap: 10px; }
     #s-voice .item { flex-wrap: wrap; gap: 8px; }
     #baidu .item .t, #baidu .item input { flex-basis: 100%; }
   }
@@ -86,6 +93,7 @@
     <div class="brand">一瞥</div>
     <button data-s="capture" class="on">取词</button>
     <button data-s="dicts">词典</button>
+    <button data-s="performance">性能</button>
     <button data-s="keys">快捷键</button>
     <button data-s="voice">翻译与发音</button>
     <button data-s="look">外观</button>
@@ -129,6 +137,26 @@
       <p class="sub" style="margin-top:14px">支持 MDict（.mdx，同目录的 .mdd 提供发音、图片、样式）和 ECDICT（.csv / .db）。</p>
     </section>
 
+    <section id="s-performance">
+      <h2>性能</h2><p class="sub">词头索引就绪后即可查词，其余内容在后台加载。</p>
+      <div class="group">
+        <div class="item"><div class="t"><b>内存模式</b><span>按需占用，切换后重新加载词典</span></div>
+          <select data-key="memory_mode" aria-label="内存模式">
+            <option value="compact">节省内存 · 512 MiB</option><option value="balanced">均衡 · 2 GiB</option>
+            <option value="fast">高性能 · 4 GiB</option><option value="turbo">极速 · 8 GiB</option>
+            <option value="custom">自定义</option>
+          </select>
+        </div>
+        <div class="item" id="customMemory"><div class="t"><b>自定义预算（MiB）</b><span>128 至 65536</span></div>
+          <input type="number" data-key="memory_mb" aria-label="内存预算" min="128" max="65536" step="128"></div>
+        <div class="item"><div class="t"><b>词典正文</b><span id="memoryStatus"></span></div>
+          <span class="kv" id="memorySize"></span></div>
+        <div class="item"><div class="t"><b>拼写纠错</b><span>输入暂停后再检查，优先显示精确匹配</span></div>
+          <span class="kv" id="rustState"></span></div>
+      </div>
+      <p class="sub">优先把牛津等 MDX 词典正文解压到内存，再加载简明词库。放不下的词典按块读取。图片、发音按需读取，最近查过的词条会自动缓存。内存预算不含界面、词头索引和取词服务。</p>
+    </section>
+
     <section id="s-keys">
       <h2>快捷键</h2><p class="sub">点一下快捷键框，直接按新的组合键（至少带 Ctrl / Alt / Win 之一）</p>
       <div class="group" id="keyList"></div>
@@ -137,25 +165,41 @@
     <section id="s-voice">
       <h2>翻译与发音</h2>
       <div class="group">
-        <div class="item"><div class="t"><b>发音口音</b><span>取词后自动发音、默认朗读用这个</span></div>
-          <div class="seg" data-key="accent"><button data-v="us">美式</button><button data-v="uk">英式</button></div></div>
-        <div class="item"><div class="t"><b>取词后自动发音</b></div>
-          <label class="switch"><input type="checkbox" data-key="auto_speak"><span></span></label></div>
-      </div>
-      <div class="group">
         <div class="item"><div class="t"><b>联网翻译</b><span id="onlineHint"></span></div>
           <label class="switch"><input type="checkbox" data-key="online_translate"><span></span></label></div>
+        <div class="item"><div class="t"><b>智能整理 PDF 换行</b><span>划词时合并英文排版断行，保留段落，可在翻译窗口查看原文</span></div>
+          <label class="switch"><input type="checkbox" data-key="clean_selection"><span></span></label></div>
       </div>
       <div class="group" id="ai">
         <div class="heading">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
             <path d="M10 4C9 11 8 12 2 13c6 1 7 2 8 9 1-7 2-8 8-9-6-1-7-2-8-9Z M19 2l1 3 3 1-3 1-1 3-1-3-3-1 3-1z"/>
           </svg>
-          <b>AI 设置 · OpenAI</b><span id="aiState"></span>
+          <b>AI 翻译 · OpenAI 及兼容接口</b><span id="aiState"></span>
         </div>
-        <p>启用后，选中的文字和本地词典未收录的单词只发给 OpenAI 翻译。测试连接和翻译都会消耗 API 额度。</p>
+        <p>选中的文字及未收录的单词会发送到启用的接口。不同地址的密钥独立加密保存。测试和翻译会消耗 API 额度。</p>
+        <label>接口配置<select id="aiProfile"></select></label>
+        <label>Base URL<input id="aiBase" type="text" autocomplete="off" spellcheck="false" placeholder="https://api.example.com/v1" title="填写 API 基础地址，可包含 /v1。远程接口须使用 HTTPS。"></label>
         <label>API Key<input id="aiKey" type="password" autocomplete="off" spellcheck="false" autocapitalize="off"></label>
-        <label>翻译模型<input id="aiModel" type="text" spellcheck="false" autocomplete="off" placeholder="gpt-4.1-mini"></label>
+        <label>翻译模型<input id="aiModel" type="text" spellcheck="false" autocomplete="off" placeholder="gpt-6-luna"></label>
+        <div class="pair">
+          <label>推理强度<select id="aiReason">
+            <option value="auto">自动（Luna 关闭）</option><option value="none">关闭</option>
+            <option value="low">低</option><option value="medium">中</option><option value="default">不传参数</option>
+          </select></label>
+          <label class="live"><input type="checkbox" id="aiStream">流式输出</label>
+        </div>
+        <details>
+          <summary>协议与翻译偏好</summary>
+          <label>接口协议<select id="aiProtocol">
+            <option value="auto">自动（官方 Responses，兼容接口 Chat）</option>
+            <option value="responses">Responses</option><option value="chat">Chat Completions</option>
+          </select></label>
+          <label>翻译风格<select id="aiStyle">
+            <option value="natural">自然流畅</option><option value="precise">严谨专业</option><option value="study">对照学习</option>
+          </select></label>
+          <label>附加要求<textarea id="aiPrompt" rows="2" maxlength="600" placeholder="选填，如保留技术术语的英文原名"></textarea></label>
+        </details>
         <div class="actions">
           <button id="aiGetKey" title="在浏览器中打开 OpenAI 密钥管理页面">获取 API Key ↗</button>
           <button id="aiClear" hidden>删除密钥</button>
@@ -172,6 +216,12 @@
         <div class="item"><div class="t"><b>百度翻译密钥</b></div>
           <input type="password" data-key="baidu_key" spellcheck="false"></div>
       </details>
+      <div class="group">
+        <div class="item"><div class="t"><b>发音口音</b><span>取词后自动发音、默认朗读用这个</span></div>
+          <div class="seg" data-key="accent"><button data-v="us">美式</button><button data-v="uk">英式</button></div></div>
+        <div class="item"><div class="t"><b>取词后自动发音</b></div>
+          <label class="switch"><input type="checkbox" data-key="auto_speak"><span></span></label></div>
+      </div>
     </section>
 
     <section id="s-look">
@@ -248,29 +298,79 @@
     $("aiFeedback").textContent = text;
     $("aiFeedback").classList.toggle("bad", !!error);
   }
+  var official = "https://api.openai.com/v1";
+  function options() {
+    return { base_url: $("aiBase").value.trim(), protocol: $("aiProtocol").value,
+      reasoning: $("aiReason").value, stream: $("aiStream").checked,
+      style: $("aiStyle").value, prompt: $("aiPrompt").value.trim() };
+  }
+  function profile(url) {
+    return (S.openai_profiles || []).find(function (p) { return p.base_url === url; });
+  }
+  function loadProfile(p) {
+    $("aiKey").value = "";
+    $("aiProfile").value = $("aiBase").value = p.base_url || "";
+    $("aiModel").value = p.model || "";
+    $("aiProtocol").value = p.protocol || "auto";
+    $("aiReason").value = p.reasoning || "auto";
+    $("aiStream").checked = p.stream !== false;
+    $("aiStyle").value = p.style || "natural";
+    $("aiPrompt").value = p.prompt || "";
+  }
+  function refreshAddress() {
+    var url = options().base_url.replace(/\/+$/, ""), p = profile(url), saved = p && p.saved;
+    $("aiProfile").value = p ? p.base_url : "";
+    $("aiKey").placeholder = saved ? "已加密保存，留空沿用此地址的密钥" : "填写此地址的 API Key";
+    $("aiClear").hidden = !saved;
+    $("aiGetKey").hidden = !!saved || url !== official;
+    $("aiSave").textContent = S.openai_enabled && url === S.openai_options.base_url ? "保存更改" : "保存并启用";
+    return saved;
+  }
   function renderAI() {
     var enabled = S.openai_enabled, online = S.online_translate;
-    $("onlineHint").textContent = !online ? "当前只显示本地词典中的生词。打开联网翻译后即可测试和启用 OpenAI。" :
-      enabled ? "正在使用 OpenAI 翻译，连接失败时不会切换到其他服务。" :
+    $("onlineHint").textContent = !online ? "仅显示本地词典中的生词。打开联网翻译后即可测试和启用 AI。" :
+      enabled ? "正在使用 " + S.openai_source + " · " + S.openai_model + "，失败时不会转发给其他服务。" :
       "常规翻译会将原文发给必应、谷歌、百度（如已配置），必要时使用 MyMemory。";
     $("aiState").textContent = enabled ? (online ? "已启用" : "联网已关闭") : "未启用";
     $("aiState").classList.toggle("on", !!enabled && !!online);
-    $("aiKey").placeholder = S.openai_key_saved ? "已加密保存，留空沿用原密钥" : "粘贴 OpenAI API Key，将在本机加密保存";
-    if (!aiEditing) $("aiModel").value = S.openai_model || "";
-    $("aiSave").textContent = enabled ? "保存更改" : "保存并启用";
+    if (!aiEditing) {
+      var select = $("aiProfile");
+      select.replaceChildren();
+      (S.openai_profiles || []).forEach(function (p) {
+        var name = p.base_url === official ? "OpenAI 官方" : p.base_url;
+        if (enabled && p.base_url === S.openai_options.base_url) name += " · 使用中";
+        select.add(new Option(name, p.base_url));
+      });
+      select.add(new Option("＋ 新增兼容接口", ""));
+      loadProfile(Object.assign({model:S.openai_model}, S.openai_options));
+    }
+    refreshAddress();
     $("aiDisable").hidden = !enabled;
-    $("aiClear").hidden = !S.openai_key_saved;
-    $("aiGetKey").hidden = !!S.openai_key_saved;
+    document.querySelectorAll("#ai input, #ai select, #ai textarea, #ai button").forEach(function(el) {
+      el.disabled = aiBusy;
+    });
     $("aiTest").disabled = $("aiSave").disabled = aiBusy || !online;
-    $("aiKey").disabled = $("aiModel").disabled = aiBusy;
-    $("aiDisable").disabled = $("aiClear").disabled = onlineSwitch.disabled = aiBusy;
+    onlineSwitch.disabled = aiBusy;
     $("baidu").hidden = !!enabled;
   }
   function editAI() {
     aiEditing = true;
     aiMessage("");
   }
-  $("aiKey").oninput = $("aiModel").oninput = editAI;
+  document.querySelectorAll("#ai input, #ai select, #ai textarea").forEach(function(el) {
+    el.oninput = editAI;
+  });
+  $("aiProfile").onchange = function () {
+    editAI();
+    loadProfile(profile(this.value) || {});
+    refreshAddress();
+    if (!this.value) $("aiBase").focus();
+  };
+  $("aiBase").oninput = function () {
+    editAI();
+    $("aiKey").value = "";
+    refreshAddress();
+  };
   WW.resetAI = function () {
     $("aiKey").value = "";
     aiEditing = false;
@@ -286,17 +386,24 @@
     if (!S || aiBusy) return;
     var configuring = action === "test" || action === "enable";
     var key = configuring ? $("aiKey").value.trim() : "";
-    if (configuring && !key && !S.openai_key_saved) {
-      aiMessage("请先填写 OpenAI API Key。", true);
+    if (configuring && !options().base_url) {
+      aiMessage("请先填写 API 地址。", true);
+      $("aiBase").focus();
+      return;
+    }
+    if (configuring && !key && !refreshAddress()) {
+      aiMessage("请先填写此地址的 API Key。", true);
       $("aiKey").focus();
       return;
     }
-    if (action === "clear" && !window.confirm("删除本机保存的 OpenAI 密钥并切回常规翻译？")) return;
+    if (action === "clear" && !window.confirm("删除本机保存的密钥和接口配置？\n" + options().base_url +
+        (S.openai_enabled && $("aiProfile").value === S.openai_options.base_url ? "\n同时切回常规翻译。" : ""))) return;
     aiBusy = true;
     renderAI();
     aiMessage(action === "test" ? "正在翻译示例句 Good morning. …" : "正在保存…");
     try {
-      var r = await WW.api().openai_settings(action, key, $("aiModel").value.trim());
+      var r = await WW.api().openai_settings(action, key, $("aiModel").value.trim(),
+        configuring ? options() : {base_url: options().base_url});
       if (!r.ok) { aiMessage(r.error || "操作失败，请重试。", true); return; }
       if (action === "test") {
         aiMessage(r.message + (aiEditing || !S.openai_enabled ? "　请保存以应用设置。" : ""));
@@ -305,8 +412,8 @@
       $("aiKey").value = "";
       aiEditing = false;
       WW.render(r.settings);
-      aiMessage({ enable: "已保存，正在使用 OpenAI 翻译。", disable: "已切回常规翻译，密钥仍保存在本机。",
-        clear: "已删除本机密钥，已切回常规翻译。" }[action]);
+      aiMessage({ enable: "已保存，正在使用 " + S.openai_source + " · " + S.openai_model + "。", disable: "已切回常规翻译，密钥仍保存在本机。",
+        clear: "已删除该地址的本机密钥和自定义配置。" }[action]);
     } catch (_) {
       aiMessage("操作失败，请重新打开设置后重试。", true);
     } finally {
@@ -342,6 +449,13 @@
     $("capStatus").textContent = c.ocr === undefined ? "取词服务启动中…" :
       [(c.uia ? "系统文字接口 ✓" : "系统文字接口 ✗"), (c.ocr ? c.ocr + (c.ocr_language ? "（" + c.ocr_language + "）" : "") + " ✓" : "文字识别 ✗")].join("　");
     $("dataDir").textContent = s.data_dir || "";
+    var memory = s.memory || {};
+    $("customMemory").style.display = s.memory_mode === "custom" ? "" : "none";
+    $("memoryStatus").textContent = !s.engine_ready ? "正在建立词头索引…" : memory.warming ? "正在后台加载…" :
+      !memory.total ? "尚未添加词典" : memory.loaded === memory.total ? "已全部载入内存 · " + memory.loaded + " 本" :
+      "已载入 " + memory.loaded + " / " + memory.total + " 本，其余按需读取";
+    $("memorySize").textContent = memory.mb ? memory.mb + " MiB" : "";
+    $("rustState").textContent = !s.engine_ready ? "准备中" : memory.rust ? "Rust 已启用" : "Python";
     renderAI(); renderDicts(s); renderKeys(s); renderEcdict(s.ecdict || {}, s.has_ecdict);
   };
 

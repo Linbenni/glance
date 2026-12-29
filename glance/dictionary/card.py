@@ -72,8 +72,35 @@ def relation_text(d: dict) -> str:
     return "、".join(dict.fromkeys(names)) or "变形"
 
 
+_OX_PRON = re.compile(r"<(brelabel|namelabel)>.*?</\1>.*?<phon-blk>/(.*?)/</phon-blk>", re.S)
+
+
+def _oxford_phonetics(prefix):
+    out = {}
+    for m in _OX_PRON.finditer(prefix):
+        phon = re.sub(r"<[^>]+>", "", m[2]).strip()
+        if not phon or len(phon) > 40 or any(c in phon for c in "<>&/\n[]"):
+            return None
+        out.setdefault("uk" if m[1] == "brelabel" else "us", "/" + phon + "/")
+        if len(out) == 2:
+            return out
+    return None
+
+
 def mdx_phonetics(html: str) -> dict:
-    text = plain_text(html)[:1500]
+    # 牛津九版的首组英美音标有独立标记，不解析后面的词形表、例句等。
+    if "oalecd9.css" in html[:256]:
+        pair = _oxford_phonetics(html[:10000])
+        if pair:
+            return pair
+    # 只需要开头 1500 个可见字符。复杂词头有较长脚本或样式时逐步扩大范围。
+    size = 16384
+    while True:
+        text = plain_text(html[:size])
+        if len(text) >= 1600 or size >= len(html):
+            text = text[:1500]
+            break
+        size *= 2
     out = {}
     m = UK_PHON.search(text)
     if m:

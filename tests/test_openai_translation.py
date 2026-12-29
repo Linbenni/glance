@@ -16,7 +16,7 @@ PRIVATE = f"{KEY} {SOURCE}"
 @pytest.fixture(autouse=True)
 def post(monkeypatch):
     mock = Mock()
-    monkeypatch.setattr(client.requests, "post", mock)
+    monkeypatch.setattr(client.requests.Session, "post", mock)
     return mock
 
 
@@ -60,7 +60,9 @@ def test_default_model_and_timeout(post):
     post.return_value.status_code = 200
     post.return_value.json.return_value = {"status": "completed", "output": [message("Glance")]}
     assert translate(model=" ") == "Glance"
-    assert post.call_args.kwargs["json"]["model"] == client.DEFAULT_MODEL == "gpt-4.1-mini"
+    assert post.call_args.kwargs["json"]["model"] == client.DEFAULT_MODEL == "gpt-6-luna"
+    assert post.call_args.kwargs["json"]["reasoning"] == {"effort": "none"}
+    assert post.call_args.kwargs["json"]["stream"] is True
     assert post.call_args.kwargs["timeout"] == 25
 
 

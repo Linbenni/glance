@@ -53,7 +53,7 @@ PARAGRAPH_BREAK = re.compile(r"(?:\r?\n[ \t]*){2,}")
 SENTENCE_BREAK = re.compile(r"""[.!?。！？；;]+["'”’」』）)]*\s*""")
 WORD_BREAK = re.compile(r"\s+")
 
-_SETTINGS = {"baidu_appid": "", "baidu_key": "", "online": True,
+_SETTINGS = {"baidu_appid": "", "baidu_key": "", "online": True, "openai_options": {},
              "openai_enabled": False, "openai_model": openai_translation.DEFAULT_MODEL}
 _DOWN: dict[str, float] = {}
 _LOCAL = threading.local()                 # 每个线程各记各的「上次用的来源」：取词和整句翻译可能同时在翻
@@ -77,9 +77,11 @@ _SESSION = _session()
 
 
 def configure(baidu_appid: str = "", baidu_key: str = "", *, online: bool = True,
-              openai_enabled: bool = False, openai_model: str = openai_translation.DEFAULT_MODEL) -> None:
+              openai_enabled: bool = False, openai_model: str = openai_translation.DEFAULT_MODEL,
+              openai_options: dict | None = None) -> None:
     settings = {"baidu_appid": (baidu_appid or "").strip(), "baidu_key": (baidu_key or "").strip(),
-                "online": online, "openai_enabled": openai_enabled, "openai_model": openai_model}
+                "online": online, "openai_enabled": openai_enabled, "openai_model": openai_model,
+                "openai_options": dict(openai_options or {})}
     global _SETTINGS
     with _LOCK:
         if settings != _SETTINGS or openai_enabled:  # 同一模型也可能刚换过密钥
@@ -381,7 +383,8 @@ def _race(text, sources, end):
     return best
 
 
-def translate(text: str, sources=None, deadline: float | None = None) -> str | None:
+def translate(text: str, sources=None, deadline: float | None = None, *,
+              on_delta=None, cancelled=None, force=False) -> str | None:
     """整段翻译，自动识别中英方向。没有译文时返回 None，原因看 last_status()。"""
     _LOCAL.source, _LOCAL.status, _LOCAL.error = "", "failed", ""
     text = (text or "").strip()
@@ -390,9 +393,11 @@ def translate(text: str, sources=None, deadline: float | None = None) -> str | N
     custom = sources is not None
     with _LOCK:
         settings = _SETTINGS
+        if cancelled and cancelled():
+            return None
         if not custom and not settings["online"]:
             return None
-        cached = None if custom else _CACHE.get(text)
+        cached = None if custom or force else _CACHE.get(text)
     if cached:
         translated, _LOCAL.source = cached
         _LOCAL.status = "ok" if translated else "unchanged"
@@ -400,9 +405,12 @@ def translate(text: str, sources=None, deadline: float | None = None) -> str | N
     if not custom and settings["openai_enabled"]:
         _LOCAL.source = "OpenAI"
         try:
+            opt = openai_translation.Options.parse(settings["openai_options"])
+            _LOCAL.source = opt.source
             result = openai_translation.translate(
-                text, "en" if _is_chinese(text) else "zh", api_key=openai_key.load_key(),
+                text, "en" if _is_chinese(text) else "zh", api_key=openai_key.load_key(opt.base_url),
                 model=settings["openai_model"], timeout=deadline or 25.0,
+                options=opt, on_delta=on_delta, cancelled=cancelled,
             ).strip()
         except (openai_key.KeyStorageError, openai_translation.TranslationError) as exc:
             _LOCAL.error = str(exc)
@@ -414,6 +422,8 @@ def translate(text: str, sources=None, deadline: float | None = None) -> str | N
         if not best:
             return None
         _, _LOCAL.source, _, result = best
+    if cancelled and cancelled():
+        return None
     _LOCAL.status = "ok" if result else "unchanged"
     if not custom and _LOCAL.source != FALLBACK:
         with _LOCK:

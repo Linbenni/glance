@@ -28,6 +28,10 @@ user32.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, 
 user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
 user32.ShowWindowAsync.argtypes = [ctypes.c_void_p, ctypes.c_int]
 user32.IsWindowVisible.argtypes = [ctypes.c_void_p]
+user32.IsZoomed.argtypes = [ctypes.c_void_p]
+user32.IsIconic.argtypes = [ctypes.c_void_p]
+user32.SendMessageW.argtypes = [ctypes.c_void_p, wt.UINT, wt.WPARAM, wt.LPARAM]
+user32.SendMessageW.restype = ctypes.c_ssize_t
 user32.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.POINTER(wt.RECT)]
 user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
 user32.BringWindowToTop.argtypes = [ctypes.c_void_p]
@@ -152,6 +156,22 @@ def round_corners(hwnd) -> None:
         pass
 
 
+def lookup_frame(hwnd) -> None:
+    """自绘标题，保留 Windows 原生调整大小、贴靠和最小化/最大化。"""
+    style = user32.GetWindowLongPtrW(hwnd, -16)  # GWL_STYLE
+    user32.SetWindowLongPtrW(hwnd, -16, style | 0x000F0000)  # THICKFRAME, SYSMENU, MIN/MAXIMIZEBOX
+    user32.SetWindowPos(hwnd, None, 0, 0, 0, 0,
+                        SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)
+
+
+def begin_caption_drag(hwnd) -> None:
+    """只在本程序窗口的界面线程按住主键拖动时进入系统移动循环。"""
+    if primary_button_down() and window_pid(hwnd) == os.getpid():
+        x, y = cursor_pos()
+        user32.ReleaseCapture()
+        user32.SendMessageW(hwnd, 0x00A1, 2, (x & 65535) | ((y & 65535) << 16))  # WM_NCLBUTTONDOWN, HTCAPTION
+
+
 def exclude_from_capture(hwnd) -> None:
     """截图时看不见这个窗口：浮窗和高亮框不会混进下一次文字识别（Win10 2004 起支持）。"""
     try:
@@ -199,6 +219,16 @@ def hide_keep_rendering(hwnd) -> None:
 # ---------------- 焦点 ----------------
 def foreground() -> int:
     return int(user32.GetForegroundWindow() or 0)
+
+
+def foreground_is_pdf() -> bool:
+    """只在本机判断阅读器，不返回、记录或发送文档标题。"""
+    buf = ctypes.create_unicode_buffer(1024)
+    if user32.GetWindowTextW(ctypes.c_void_p(foreground()), buf, len(buf)):
+        title = buf.value.casefold()
+        return any(s in title for s in (".pdf", "adobe acrobat", "sumatrapdf", "foxit pdf",
+                                        "pdf-xchange", "福昕", "pdf阅读器", "pdf 阅读器"))
+    return False
 
 
 def activate(hwnd) -> None:

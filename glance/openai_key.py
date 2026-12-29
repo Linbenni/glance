@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import os
 import sys
 import tempfile
@@ -10,6 +11,7 @@ from ctypes import wintypes
 from pathlib import Path
 
 from .paths import DATA
+from .openai_translation import DEFAULT_BASE, normalize_base
 
 _KEY_FILE = DATA / "openai.key"
 _CRYPTPROTECT_UI_FORBIDDEN = 1
@@ -51,13 +53,21 @@ def _dpapi(data: bytes, *, protect: bool) -> bytes:
             free(result.pbData)
 
 
-def has_key() -> bool:
-    return _KEY_FILE.is_file()
+def _path(base_url: str):
+    base_url = normalize_base(base_url)
+    if base_url == DEFAULT_BASE:
+        return _KEY_FILE  # 旧版官方密钥不迁移，不回填到兼容地址
+    suffix = hashlib.sha256(base_url.encode("utf-8")).hexdigest()
+    return _KEY_FILE.with_name(f"openai-{suffix}.key")
 
 
-def load_key() -> str:
+def has_key(base_url: str = DEFAULT_BASE) -> bool:
+    return _path(base_url).is_file()
+
+
+def load_key(base_url: str = DEFAULT_BASE) -> str:
     try:
-        encrypted = _KEY_FILE.read_bytes()
+        encrypted = _path(base_url).read_bytes()
     except FileNotFoundError:
         return ""
     except OSError:
@@ -68,7 +78,7 @@ def load_key() -> str:
         raise KeyStorageError("无法解密 OpenAI 密钥，请在当前 Windows 账号下重新填写。") from None
 
 
-def save_key(key: str) -> None:
+def save_key(key: str, base_url: str = DEFAULT_BASE) -> None:
     if not isinstance(key, str) or not key.strip():
         raise KeyStorageError("请先填写 OpenAI 密钥。")
     temp = None
@@ -80,7 +90,7 @@ def save_key(key: str) -> None:
             f.write(encrypted)
             f.flush()
             os.fsync(f.fileno())
-        temp.replace(_KEY_FILE)
+        temp.replace(_path(base_url))
     except (OSError, UnicodeError):
         if temp is not None:
             try:
@@ -90,8 +100,8 @@ def save_key(key: str) -> None:
         raise KeyStorageError("无法保存 OpenAI 密钥，请检查 Windows 账号和数据目录权限。") from None
 
 
-def clear_key() -> None:
+def clear_key(base_url: str = DEFAULT_BASE) -> None:
     try:
-        _KEY_FILE.unlink(missing_ok=True)
+        _path(base_url).unlink(missing_ok=True)
     except OSError:
         raise KeyStorageError("无法清除 OpenAI 密钥，请检查数据目录权限。") from None

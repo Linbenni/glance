@@ -14,6 +14,30 @@
 
   WW.api = function () { return window.pywebview && window.pywebview.api; };
 
+  WW.bookLabel = function (entries, i) {
+    var e = entries[i], name = e.name || "";
+    var version = /牛津.*?[_\s]V(\d+(?:\.\d+){1,3})/i.exec(name);
+    var short = version ? "牛津 " + version[1] : name;
+    var same = entries.filter(function (item) { return item.name === e.name; });
+    if (same.length > 1) {
+      var heads = same.filter(function (item) { return item.head === e.head; });
+      if (e.head) short += " · " + e.head;
+      if (heads.length > 1) short += " " + (heads.indexOf(e) + 1);
+    }
+    return short;
+  };
+
+  WW.loadEntry = async function (r, i) {
+    var url = r.entries[i].url;
+    if (url && url.startsWith(WW.base + "/e/")) {
+      try {
+        var reply = await fetch(url, {mode:"same-origin", cache:"no-store", redirect:"error"});
+        if (reply.ok) return await reply.json();
+      } catch (_) {}
+    }
+    return WW.api().lookup_entry(r.query, r.generation, i);
+  };
+
   WW.boot = function (name, after) {
     WW.page = name;
     function go() {
@@ -212,7 +236,7 @@
 
   function englishPart(el) {
     if (el.localName === "x" && el.getAttribute("wd")) return el.getAttribute("wd");
-    var t = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+    var t = (el.textContent || "").replace(/\s+/g, " ").trim();
     var m = t.split(CJK)[0];
     return (m || t).trim();
   }
@@ -290,6 +314,27 @@
   }
 
   /* 按设置显示一本词典的释义：清晰排版（默认）或词典原版排版 */
+  WW.awaitStyles = function (host) {
+    // 避免先把几万个自定义标签当成无样式的行内文字排一遍，再重排。
+    var root = host.shadowRoot, box = root.querySelector(".ox-long");
+    if (!box) return;
+    var pending = Array.from(root.querySelectorAll("link")).filter(function (s) { return !s.sheet; });
+    if (!pending.length) return;
+    box.style.setProperty("display", "none", "important");
+    host.classList.add("preparing");
+    function ready() {
+      box.style.removeProperty("display");
+      host.classList.remove("preparing");
+    }
+    var timer = setTimeout(ready, 600);
+    var left = pending.length;
+    pending.forEach(function (link) {
+      function loaded() { if (!--left) { clearTimeout(timer); ready(); } }
+      link.addEventListener("load", loaded, {once:true});
+      link.addEventListener("error", loaded, {once:true});
+    });
+  };
+
   WW.entry = function (host, entry, on) {
     var original = WW.prefs.entry_style === "original" || !(entry.clear || entry.oxford_css);
     return WW.rich(host, entry, on, !original);
@@ -306,10 +351,14 @@
       var links = (entry.css || []).map(function (u) { return '<link rel="stylesheet" href="' + WW.esc(u) + '">'; }).join("");
       if (oxford) links += '<link rel="stylesheet" href="oxford.css">';
       var classes = oxford ? (clear ? " ox9 ox-clear" : " ox9") : "";
+      if (oxford && WW.page === "lookup" && entry.html.length >= 30000) classes += " ox-long";
       root.innerHTML = "<style>" + SHADOW_CSS + "</style>" + links + '<div class="ww-root' + classes + '">' + entry.html + "</div>";
     }
     var box = root.querySelector(".ww-root");
-    if (oxford) prepareOxford(box, entry, root.querySelectorAll("link")[entry.css.indexOf(oxford)]);
+    if (oxford) {
+      WW.awaitStyles(host);
+      prepareOxford(box, entry, root.querySelectorAll("link")[entry.css.indexOf(oxford)]);
+    }
     // 没有录音的例句：后面加朗读按钮
     box.querySelectorAll(EX_SEL).forEach(function (el) {
       if (el.querySelector("[data-sound], .ww-say") || el.closest("[data-sound]")) return;
@@ -358,11 +407,13 @@
   };
 
   // ---------- 选中文字的小工具条（查词窗、翻译窗用） ----------
-  WW.selectionTool = function (onWord) {
-    var bar = document.createElement("div");
-    bar.className = "seltool";
-    bar.innerHTML = '<button data-x="say">朗读</button><button data-x="look">查词</button><button data-x="tr">翻译</button><button data-x="copy">复制</button>';
-    document.body.appendChild(bar);
+  WW.selectionTool = function (onWord, dock) {
+    var bar = dock || document.createElement("div");
+    if (!dock) { bar.className = "seltool"; document.body.appendChild(bar); }
+    bar.innerHTML = [["say","volume","朗读"],["look","search","查词"],["tr","translate","翻译"],["copy","copy","复制"]].map(function (action) {
+      return '<button data-x="' + action[0] + '" title="' + action[2] + '" aria-label="' + action[2] + '" disabled>' +
+        (dock ? WW.icon(action[1]) : "") + '<span>' + action[2] + '</span></button>';
+    }).join("");
     var text = "";
     function deepSelection() {
       var s = window.getSelection(), t = String(s || "").trim();
@@ -377,22 +428,27 @@
       }
       return null;
     }
-    document.addEventListener("mouseup", function (e) {
-      if (bar.contains(e.target)) return;
-      setTimeout(function () {
+    function updateSelection() {
+        if (!dock && bar.contains(document.activeElement)) return;
         var s = deepSelection();
-        if (!s || !s.r || s.t.length > 3000) { bar.classList.remove("on"); return; }
-        text = s.t;
+        text = s && s.t.length <= 3000 ? s.t : "";
+        bar.querySelectorAll("button").forEach(function (b) { b.disabled = !text; });
+        if (dock) return;
+        if (!text || !s.r || (!s.r.height && !s.r.width)) { bar.classList.remove("on"); return; }
         bar.classList.add("on");
         var x = Math.min(window.innerWidth - bar.offsetWidth - 8, Math.max(8, s.r.left));
         var y = s.r.top - bar.offsetHeight - 6;
         if (y < 6) y = s.r.bottom + 6;
         bar.style.left = x + "px"; bar.style.top = y + "px";
-      }, 10);
+    }
+    document.addEventListener("mouseup", function (e) {
+      if (!bar.contains(e.target)) setTimeout(updateSelection, 10);
     });
+    if (dock) document.addEventListener("selectionchange", updateSelection);
+    bar.addEventListener("mousedown", function (e) { e.preventDefault(); });
     document.addEventListener("mousedown", function (e) { if (!bar.contains(e.target)) bar.classList.remove("on"); });
     bar.addEventListener("click", function (e) {
-      var b = e.target.closest("button"); if (!b) return;
+      var b = e.target.closest("button"); if (!b || !text) return;
       var x = b.getAttribute("data-x");
       if (x === "say") WW.say(text);
       else if (x === "look") onWord(text);

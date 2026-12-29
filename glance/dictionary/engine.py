@@ -7,9 +7,12 @@
 """
 from __future__ import annotations
 
+import secrets
 from pathlib import Path
 
 from .books import Entry, EcdictBook, open_book
+from .blocks import ByteCache, MIB
+from .native import available
 from .morph import edit_distance, inflection_candidates
 
 
@@ -17,6 +20,10 @@ class DictEngine:
     def __init__(self, books: list[tuple[str, str | None]], cache_dir=None):
         """books: [(路径, 显示名), ...]；.mdx 按 MDict 读，.csv / .db 按 ECDICT 读。"""
         self.books: list = []
+        self.generation = secrets.token_hex(8)
+        self.previews = ByteCache(32 * MIB, 256)
+        self.rendered = ByteCache(64 * MIB, 512)
+        self.warming = False
         self.errors: list[tuple[str, str]] = []  # [(显示名, 原因)]
         for path, name in books:
             label = name or Path(path).stem
@@ -28,6 +35,44 @@ class DictEngine:
             except Exception as e:
                 self.errors.append((label, repr(e)))
 
+    def preload(self, budget_mb: int, cancelled=lambda: False, report=lambda msg: None):
+        """先发布词头索引。随后在后台逐本校验并装入正文，超出预算仍可按块查询。"""
+        budget = budget_mb * MIB
+        self.warming = True
+        try:
+            for b in self.mdx_books:
+                if cancelled():
+                    return
+                blocks = b.blocks
+                if blocks is None or blocks.total > budget:
+                    continue
+                try:
+                    if blocks.preload(cancelled):
+                        budget -= blocks.total
+                except Exception as exc:
+                    report(f"{b.name} 全文预载失败，改用按需读取（{type(exc).__name__}）")
+            for b in self.books:
+                if cancelled():
+                    return
+                if isinstance(b, EcdictBook):
+                    try:
+                        b.preload(budget)
+                        budget -= b.memory_bytes
+                    except Exception as exc:
+                        report(f"{b.name} 继续使用磁盘索引（{type(exc).__name__}）")
+            # 两个缓存只按实际访问量增长，给词典正文留足空间。
+            self.previews.budget = min(budget // 4, 512 * MIB)
+            self.rendered.budget = min(budget // 2, 1024 * MIB)
+        finally:
+            self.warming = False
+
+    def memory_status(self):
+        loaded = [b.blocks.total for b in self.mdx_books if b.blocks and b.blocks.loaded is not None]
+        sqlite = [b.memory_bytes for b in self.books if isinstance(b, EcdictBook) and b.memory_bytes]
+        return {"loaded": len(loaded) + len(sqlite), "total": len(self.books),
+                "mb": round((sum(loaded) + sum(sqlite)) / MIB), "warming": self.warming,
+                "rust": available()}
+
     @property
     def ecdict(self) -> EcdictBook | None:
         for b in self.books:
@@ -38,6 +83,14 @@ class DictEngine:
     @property
     def mdx_books(self) -> list:
         return [b for b in self.books if b.kind == "mdx"]
+
+    def contains(self, word: str) -> bool:
+        """只查精确词头，避免为了还原 PDF 断词解压整条正文。"""
+        for book in self.mdx_books:
+            if book.contains(word):
+                return True
+        ecdict = self.ecdict
+        return ecdict is not None and ecdict.row(word) is not None
 
     def lookup(self, word: str) -> list[Entry]:
         out: list[Entry] = []

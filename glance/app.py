@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import asdict
 from pathlib import Path
 
 import requests
@@ -23,7 +24,7 @@ import requests
 from . import __version__, autostart, openai_key, openai_translation, translate, win32
 from .capture.clipboard import copy_selection_text, set_clipboard_text
 from .capture.geometry import place_card
-from .config import HOTKEY_LABELS, Config, apply_settings, hotkey_text
+from .config import HOTKEY_LABELS, Config, apply_settings, hotkey_text, memory_budget
 from .dictionary import DictEngine, build_card, enrich_from_mdx
 from .dictionary.card import mdx_audio
 from .dictionary.resources import ref_path, rewrite_html
@@ -33,6 +34,7 @@ from .log import LOG_FILE, log
 from .paths import (BASE, DATA, DICT_DIR, EXPORT_DIR, FROZEN, HISTORY_PATH, INDEX_DIR, PORTABLE,
                     UI_DIR, VOCAB_PATH, VOICE_DIR, migrate_old_data)
 from .server import ResourceServer
+from .selection import clean_selection
 from .store import History, Vocab
 from .textutil import clean_html, clear_html
 from .windows import WindowManager
@@ -58,6 +60,8 @@ class App:
         self.history = History(HISTORY_PATH, log)
         self.engine: DictEngine | None = None
         self.engine_ready = threading.Event()
+        self._engine_lock = threading.Lock()
+        self._engine_seq = 0
         self.capture = None
         self.server = ResourceServer(UI_DIR, VOICE_DIR, lambda: self.engine, log)
         from .api import Api
@@ -83,6 +87,7 @@ class App:
         self._translate_lock = threading.Lock()
         self._settings_lock = threading.Lock()
         self._translate_seq = 0
+        self.wm.on_translate_hidden = self.cancel_translation
         # 划词按钮
         self._drag_start: tuple | None = None
         self._drag_key = False  # 这次按下左键期间有没有按住划词键
@@ -157,6 +162,13 @@ class App:
             self.notify("文字识别不可用，取词只能用在支持系统文字接口的程序里。详情见托盘「自检」")
 
     def _load_engine(self) -> None:
+        with self._engine_lock:
+            self._engine_seq += 1
+            version = self._engine_seq
+
+        def cancelled():
+            return version != self._engine_seq or self.quit
+
         t0 = time.time()
         books = [(d["path"], d.get("name")) for d in self.cfg.get("dictionaries", [])]
         try:
@@ -164,22 +176,39 @@ class App:
         except Exception as e:
             log(f"[词典] 加载失败 {e!r}")
             engine = DictEngine([])
-        self.engine = engine
-        self.engine_ready.set()
+        with self._engine_lock:
+            if cancelled():
+                return
+            engine.warming = True
+            self.engine = engine
+            self.engine_ready.set()
+        self.wm.call("lookup", "engineChanged", engine.generation)
         names = "、".join(f"{b.name}（{len(b):,} 条）" for b in engine.books)
         log(f"[词典] 就绪（{time.time() - t0:.1f} 秒）：{names or '没有可用的词典'}")
         if engine.errors:
             for name, why in engine.errors:
                 log(f"[词典] 加载失败 {name}: {why}")
             self.notify("有词典没加载上：" + "、".join(n for n, _ in engine.errors) + "。在设置里检查路径")
+        def warm():
+            t = time.monotonic()
+            engine.preload(memory_budget(self.cfg), cancelled, lambda msg: log("[词典] " + msg))
+            if not cancelled():
+                s = engine.memory_status()
+                log(f"[内存] 正文 {s['loaded']}/{s['total']} 本，{s['mb']} MiB，Rust={s['rust']}，耗时 {time.monotonic()-t:.2f}s")
+                self.wm.call("settings", "render", self.settings_payload())
+
+        threading.Thread(target=warm, daemon=True, name="dictionary-memory").start()
         for b in engine.mdx_books:  # 后台读好 mdd 索引，第一次显示原版排版不用等
+            if cancelled():
+                return
             try:
                 res = b.resources()
                 for err in res.errors:
                     log(f"[资源] {b.name}: {err}")
             except Exception as e:
                 log(f"[资源] {b.name} 加载失败 {e!r}")
-        self.wm.call("settings", "render", self.settings_payload())
+        if not cancelled():
+            self.wm.call("settings", "render", self.settings_payload())
 
     def reload_engine(self) -> None:
         self.engine_ready.clear()
@@ -239,31 +268,65 @@ class App:
                 "capture_mode": self.cfg.get("capture_mode")}
 
     # ================= 查词 =================
-    def entries_payload(self, entries) -> list[dict]:
+    def entries_payload(self, entries, engine=None) -> list[dict]:
         """mdx 词条 → 页面要的原版排版（资源走本机服务地址）。"""
         out = []
+        engine = engine or self.engine
+        cache = getattr(engine, "rendered", None)
         for e in entries:
-            book = self.engine.book(e.source) if self.engine else None
+            key = (e.source, e.headword, e.html)
+            item = cache.get(key) if cache else None
+            if item is not None:
+                out.append(item)
+                continue
+            book = engine.book(e.source) if engine else None
             bid = book.id if book else ""
             html, css = rewrite_html(e.html, lambda ref, b=bid: self.server.res_url(b, ref_path(ref)))
             # 牛津九版用自定义元素组织义项。两种视图共用清洗后的结构，避免为长词条再做一次纯文本解析。
             oxford_css = next((url for url in css if url.lower().endswith("/oalecd9.css")), "")
             out.append({"id": bid, "name": e.dict_name, "head": e.headword, "html": html, "css": css,
                         "oxford_css": oxford_css, "clear": "" if oxford_css else clear_html(e.html, e.headword)})
+            if cache:
+                size = sum(sys.getsizeof(x) for x in (e.html, html, out[-1]["clear"]))
+                cache.put(key, out[-1], size + 1024)
         return out
 
-    def word_audio(self, word: str, entries) -> dict:
+    def word_audio(self, word: str, entries, engine=None) -> dict:
         """词典自带的单词录音（牛津等）：{"uk": 地址, "us": 地址}；按词典顺序取第一本有录音的。"""
         for e in entries:
             if (e.headword or "").casefold() != (word or "").casefold():
                 continue
             refs = mdx_audio(e.html)
-            book = self.engine.book(e.source) if self.engine else None
+            book = (engine or self.engine).book(e.source) if engine or self.engine else None
             if refs and book is not None:
                 return {k: self.server.res_url(book.id, ref_path(v)) for k, v in refs.items()}
         return {}
 
-    def search(self, word: str, record: bool = False, mdx_limit: int = 8) -> dict:
+    def _preview(self, engine, word):
+        cached = engine.previews.get(word)
+        if cached is not None:
+            return cached
+        card = build_card(engine, word)
+        entries = engine.lookup_mdx(card["word"] if card["found"] else word)[:8]
+        card = enrich_from_mdx(card, entries)
+        card["audio"] = self.word_audio(card["word"], entries, engine)
+        if card["found"]:
+            size = 4096 + sum(sys.getsizeof(e.html) for e in entries)
+            engine.previews.put(word, (card, entries), size)
+        return card, entries
+
+    def lookup_entry(self, word: str, generation: str, index: int):
+        """主窗口只在滚动到词典或点击标签时请求该词条。"""
+        engine = self.engine
+        if not engine or engine.generation != generation or not isinstance(index, int):
+            return None
+        _, entries = self._preview(engine, word)
+        if 0 <= index < len(entries):
+            return self.entries_payload([entries[index]], engine)[0]
+        return None
+
+    def search(self, word: str, record: bool = False, mdx_limit: int = 8, *, preview=False,
+               correct=True) -> dict:
         word = (word or "").strip()
         out = {"query": word, "card": None, "entries": [], "did_you_mean": [], "status": ""}
         if not word:
@@ -272,21 +335,29 @@ class App:
             out["status"] = "词典还在加载，请稍等几秒"
             out["loading"] = True
             return out
-        if not self.engine.books:
+        engine = self.engine
+        if not engine.books:
             out["status"] = "还没有词典：在设置里一键下载 ECDICT，或添加 .mdx 词典"
             return out
-        card = build_card(self.engine, word)
-        entries = self.engine.lookup_mdx(card["word"] if card["found"] else word)[:mdx_limit]
-        card = enrich_from_mdx(card, entries)
-        card["audio"] = self.word_audio(card["word"], entries)
+        card, entries = self._preview(engine, word)
+        entries = entries[:mdx_limit]
         out["card"] = card
-        out["entries"] = self.entries_payload(entries)
+        out["generation"] = engine.generation
+        if preview:
+            for index, entry in enumerate(entries):
+                item = {"name": entry.dict_name, "head": entry.headword, "lazy": True,
+                        "long": len(entry.html) >= 30000}
+                if item["long"]:
+                    item["url"] = self.server.entry_url(self.lookup_entry, word, engine.generation, index)
+                out["entries"].append(item)
+        else:
+            out["entries"] = self.entries_payload(entries, engine)
         out["saved"] = self.vocab.has(card["word"])
         if card["found"]:
             if record:
                 self.history.add(card["word"])
-        elif ENGLISH.search(word):
-            out["did_you_mean"] = self.engine.fuzzy(word, limit=6)  # dictionery → dictionary
+        elif correct and ENGLISH.search(word) and len(word) <= 64:
+            out["did_you_mean"] = engine.fuzzy(word, limit=6)  # dictionery → dictionary
         return out
 
     # ================= 取词 =================
@@ -335,13 +406,13 @@ class App:
         with self._float_lock:
             if self.hover.visible and word == self.float_word and box == self.float_box:
                 return
-        data = self.search(word, mdx_limit=6)
+        data = self.search(word, mdx_limit=6, preview=True, correct=False)
         card = data.get("card")
         note = ""
         if (card is None or not card["found"]) and len(word) >= 5 and word.isalpha() and self.engine:
             # 识别偶尔认错一个字母（l/I、rn/m）：只接受编辑距离为 1 的纠正
             for cand in self.engine.fuzzy(word, limit=3, max_dist=1):
-                alt = self.search(cand, mdx_limit=6)
+                alt = self.search(cand, mdx_limit=6, preview=True, correct=False)
                 if alt.get("card") and alt["card"]["found"]:
                     note, data = f"识别为「{word}」，按「{cand}」显示", alt
                     break
@@ -358,6 +429,7 @@ class App:
         if self._stale(seq):
             return
         data["status"] = note or data.get("status", "")
+        data["captureId"] = seq
         log(f"[取词] {word} ← {res.get('via')} {res.get('ms')}ms")
         self.show_float(data, box)
         if online_later:
@@ -369,7 +441,7 @@ class App:
     def can_translate_word(self, word: str) -> bool:
         return bool(self.cfg.get("online_translate", True) and ENGLISH.search(word))
 
-    def translate_word(self, word: str) -> tuple[str, str] | None:
+    def translate_word(self, word: str, *, on_delta=None, cancelled=None) -> tuple[str, str] | None:
         """单个词的联网翻译（译文, 来源）；关了联网翻译、翻不出来或原样返回时为 None。"""
         if not self.can_translate_word(word):
             return None
@@ -377,7 +449,11 @@ class App:
         cache = self._word_tr
         if key in cache:
             return cache[key]
-        text = (translate.translate(word, deadline=12.0 if self.cfg.get("openai_enabled") else 4.0) or "").strip()
+        options = {}
+        if self.cfg.get("openai_enabled"):
+            options.update(on_delta=on_delta, cancelled=cancelled)
+        text = (translate.translate(word, deadline=12.0 if self.cfg.get("openai_enabled") else 4.0,
+                                    **options) or "").strip()
         if cache is not self._word_tr:
             return None  # 请求期间用户切换了翻译设置
         if not text or text.lower() == key:
@@ -391,10 +467,30 @@ class App:
 
     def _fill_online(self, word: str, data: dict, box: tuple, manual: bool) -> None:
         """后台取到联网翻译后填进浮窗；浮窗已经换了词或收起了就不管。"""
-        online = self.translate_word(word)
-        with self._float_lock:
-            same = self.hover.visible and self.float_word == data.get("query") and self.float_box == box
-        if not same:
+        provider = self._word_tr
+        capture_id = data.get("captureId")
+
+        def cancelled():
+            with self._float_lock:
+                return (not self.hover.visible or self.float_word != data.get("query") or self.float_box != box
+                        or provider is not self._word_tr
+                        or (capture_id is not None and self._cap_seq != capture_id))
+
+        parts, last = [], 0
+
+        def progress(delta):
+            nonlocal last
+            parts.append(delta)
+            now = time.monotonic()
+            if now - last >= 0.05 and not cancelled():
+                last = now
+                self.wm.call("float", "wordProgress", {"captureId": capture_id, "text": "".join(parts)})
+
+        if self.cfg.get("openai_enabled"):
+            online = self.translate_word(word, on_delta=progress, cancelled=cancelled)
+        else:
+            online = self.translate_word(word)
+        if cancelled():
             return
         if online:
             self.show_float(dict(data, online={"text": online[0], "source": online[1]}), box)
@@ -602,7 +698,7 @@ class App:
         if not word or not ENGLISH.search(word):
             self.notify("鼠标下没有英文单词，没收藏")
             return
-        card = self.search(word).get("card") or {}
+        card = self.search(word, preview=True, correct=False).get("card") or {}
         word = card.get("word") or word
         if self.vocab.add(word, card_brief(card)):
             self.notify(f"已收进生词本：{word}")
@@ -631,96 +727,200 @@ class App:
 
     def translate_selection(self, skip_uia: bool = False, quiet: bool = False) -> None:
         """quiet：按住划词键拖动后自动触发的，读不到文字（拖的是窗口、文件）就悄悄算了。"""
-        text = None
+        info = {}
+        pdf = win32.foreground_is_pdf()
         if not skip_uia and self.capture is not None:
             try:
-                text = self.capture.selection()
+                info = self.capture.selection_info()
             except Exception as e:
-                log(f"[翻译] 读选区失败 {e!r}")
-        if not text:  # 选区接口读不到：模拟一次复制再读剪贴板（读完恢复原剪贴板）
-            text = copy_selection_text()
-        if not text:
+                log(f"[翻译] 读选区失败 {type(e).__name__}")
+        text = info.get("text") or copy_selection_text()
+        if not text or not text.strip():
             if quiet:
                 return
             self.notify(f"没读到选中的文字：先选中一段文字，再按 {hotkey_text(self.cfg['hotkeys']['translate'])}")
             return
-        self.show_translate(text.strip())
+        raw = text.strip().replace("\r\n", "\n").replace("\r", "\n")
+        engine = self.engine
+        try:
+            cleaned = clean_selection(raw, pdf=pdf, rects=info.get("rects"),
+                                      known=engine.contains if engine else None)
+        except Exception as exc:
+            log(f"[翻译] 整理选区失败，沿用原文 {type(exc).__name__}")
+            cleaned = raw
+        self.show_translate(cleaned if self.cfg.get("clean_selection", True) else raw, raw, cleaned)
 
-    def show_translate(self, text: str) -> None:
+    def cancel_translation(self) -> None:
+        with self._translate_lock:
+            self._translate_seq += 1
+
+    def show_translate(self, text: str, raw: str = "", cleaned: str = "", force: bool = False) -> None:
+        if not text:
+            return
         with self._translate_lock:
             self._translate_seq += 1
             request_id = self._translate_seq
+            provider = getattr(self, "_word_tr", None)
+
+        def cancelled():
+            return request_id != self._translate_seq or provider is not getattr(self, "_word_tr", None)
+
         if self.hover.visible:
             self.hide_float()
         online = bool(self.cfg.get("online_translate", True))
         limit = translate.MAX_TEXT_LENGTH
         too_long = len(text) > limit
-        # 句中生词查的是本地词典，马上就有：先和原文一起显示，联网译文回来再补上
-        words = []
-        if self.engine is not None and self.engine.books:
-            def brief(w):
-                return card_brief(build_card(self.engine, w), 40) or ""
-            words = pick_new_words(text[:limit], brief, rank=self.engine.rank, saved=self.vocab.words())
         payload = {"requestId": request_id, "original": text, "loading": online and not too_long,
-                   "online": online, "words": words, "prefs": self.prefs()}
+                   "online": online, "prefs": self.prefs()}
+        if raw and cleaned and raw != cleaned and text in (raw, cleaned):
+            payload.update(raw=raw, cleaned=cleaned)
         if online and too_long:
             payload["error"] = f"原文超过 {limit} 字，请分段翻译。"
         with self._translate_lock:
-            if request_id != self._translate_seq:
+            if cancelled():
                 return
             self.wm.call("translate", "render", payload)
-        self.wm.show_window("translate")
-        if not payload["loading"]:
+
+        def show():
+            if not cancelled():
+                self.wm.show_window("translate")
+
+        # 首次创建 WebView、查生词和首字等待并行。重新翻译时保持原来的窗口位置。
+        if not force:
+            threading.Thread(target=show, daemon=True, name="translate-window").start()
+        engine = self.engine
+        if engine is not None and engine.books:
+            def collect_words():
+                def brief(w):
+                    return "" if cancelled() else card_brief(build_card(engine, w), 40) or ""
+                try:
+                    words = pick_new_words(text[:limit], brief, rank=engine.rank, saved=self.vocab.words())
+                    if not cancelled():
+                        self.wm.call("translate", "setWords", {"requestId": request_id, "words": words})
+                except Exception as exc:
+                    log(f"[翻译] 生词提取失败 {type(exc).__name__}")
+
+            threading.Thread(target=collect_words, daemon=True, name="translate-words").start()
+        if not payload["loading"] or cancelled():
             return
-        translated = translate.translate(text)
-        result = {**payload, "loading": False, "translated": translated, "source": translate.last_source()}
+
+        started = time.monotonic()
+        parts, first, sent = [], None, None
+
+        def progress(delta):
+            nonlocal sent, first
+            if cancelled():
+                return
+            parts.append(delta)
+            now = time.monotonic()
+            if first is None:
+                if not delta.strip():
+                    return
+                first = now - started
+            if sent is None or now - sent >= 0.04:
+                sent = now
+                self.wm.call("translate", "progress", {
+                    "requestId": request_id, "text": "".join(parts),
+                    "source": translate.last_source(), "first": first,
+                })
+
+        translated = translate.translate(text, on_delta=progress, cancelled=cancelled, force=force)
+        result = {**payload, "loading": False, "translated": translated, "source": translate.last_source(),
+                  "first": first, "elapsed": time.monotonic() - started}
         if not translated:
             result["error"] = translate.last_error() or ("这段文字不用翻译：翻译服务原样返回了它（多半是专有名词、数字或代码）。"
                                if translate.last_status() == "unchanged"
                                else "没取到译文：翻译服务暂时连不上或没有回应，稍后再试。")
         with self._translate_lock:
-            if request_id == self._translate_seq:
+            if not cancelled():
                 self.wm.call("translate", "render", result)
 
     # ================= 设置 =================
     def _configure_translation(self) -> None:
+        if getattr(self, "_translate_seq", 0):
+            old_request = self._translate_seq
+            self.cancel_translation()
+            self.wm.call("translate", "providerChanged", old_request)
+        self._word_tr = {}
         translate.configure(self.cfg["baidu_appid"], self.cfg["baidu_key"],
                             online=self.cfg["online_translate"], openai_enabled=self.cfg["openai_enabled"],
-                            openai_model=self.cfg["openai_model"])
-        self._word_tr = {}
+                            openai_model=self.cfg["openai_model"], openai_options=self.cfg.get("openai_options"))
 
-    def openai_settings(self, action: str, key: str, model: str) -> dict:
-        """测试仅发送示例句。密钥只用独立加密文件保存，不写入普通配置。"""
+    def openai_settings(self, action: str, key: str, model: str, options=None) -> dict:
+        """仅允许使用当前地址的凭据。测试不写入配置，不发送用户选区。"""
         if action not in ("test", "enable", "disable", "clear"):
             return {"ok": False, "error": "未知的翻译设置。"}
+        active = openai_translation.Options.parse(self.cfg.get("openai_options"))
+        opt = openai_translation.Options.parse(options) if options is not None and action != "disable" else active
+        base = opt.base_url
         if action in ("test", "enable"):
             if not self.cfg["online_translate"]:
                 return {"ok": False, "error": "请先打开联网翻译。"}
             model = openai_translation.validate_model(model)
-            api_key = openai_translation.validate_key(key.strip() or openai_key.load_key())
+            api_key = openai_translation.validate_key(key.strip() or openai_key.load_key(base))
+            if api_key == model or (len(api_key) > 7 and (api_key in opt.prompt or api_key in base)):
+                return {"ok": False, "error": "密钥应只填写在 API Key 一栏。"}
             if action == "test":
-                result = openai_translation.translate("Good morning.", "zh", api_key=api_key, model=model)
-                return {"ok": True, "message": "连接成功 · Good morning. → " + result.strip()[:100]}
+                start = time.monotonic()
+                first = []
+
+                def tick(delta):
+                    if delta.strip() and not first:
+                        first.append(time.monotonic() - start)
+
+                result = openai_translation.translate("Good morning.", "zh", api_key=api_key, model=model,
+                                                       options=opt, on_delta=tick)
+                elapsed = time.monotonic() - start
+                timing = (f"首字 {first[0]:.2f} 秒 · " if first else "") + f"全文 {elapsed:.2f} 秒"
+                return {"ok": True, "message": f"连接成功 · Good morning. → {result.strip()[:100]}　{timing}"}
 
         with self._settings_lock:
-            prev = self.cfg["openai_enabled"], self.cfg["openai_model"]
-            self.cfg["openai_enabled"] = action == "enable"
+            fields = ("openai_enabled", "openai_model", "openai_options", "openai_profiles")
+            prev = {k: self.cfg[k] for k in fields}
+            profiles = [p for p in self.cfg.get("openai_profiles", []) if p.get("base_url") != base]
             if action == "enable":
-                self.cfg["openai_model"] = model
+                if (active.base_url != base and openai_key.has_key(active.base_url)
+                        and not any(p["base_url"] == active.base_url for p in profiles)):
+                    profiles.append(dict(asdict(active), model=self.cfg["openai_model"]))
+                profile = dict(asdict(opt), model=model)
+                self.cfg.update(openai_enabled=True, openai_model=model, openai_options=asdict(opt),
+                                openai_profiles=[profile, *profiles])
+            elif action == "disable":
+                self.cfg["openai_enabled"] = False
+            elif action == "clear":
+                self.cfg["openai_profiles"] = profiles
+                if base == active.base_url:
+                    self.cfg["openai_enabled"] = False
+                    self.cfg["openai_options"] = {}
+                    self.cfg["openai_model"] = openai_translation.DEFAULT_MODEL
             if not self.cfg.save():
-                self.cfg["openai_enabled"], self.cfg["openai_model"] = prev
+                self.cfg.update(prev)
                 return {"ok": False, "error": "配置保存失败，请检查数据文件夹权限。"}
             try:
                 if action == "enable" and key.strip():
-                    openai_key.save_key(api_key)
+                    openai_key.save_key(api_key, base)
                 elif action == "clear":
-                    openai_key.clear_key()
+                    openai_key.clear_key(base)
             except openai_key.KeyStorageError:
-                self.cfg["openai_enabled"], self.cfg["openai_model"] = prev
+                self.cfg.update(prev)
                 self.cfg.save()
                 raise
             self._configure_translation()
         return {"ok": True, "settings": self.settings_payload()}
+
+    def _ai_info(self):
+        opt = openai_translation.Options.parse(self.cfg.get("openai_options"))
+        model = self.cfg["openai_model"]
+        # 旧版没有配置列表，首次使用时也让官方密钥有独立的入口。
+        profiles = {p["base_url"]: p for p in self.cfg.get("openai_profiles", [])}
+        profiles[opt.base_url] = dict(asdict(opt), model=model)
+        profiles.setdefault(openai_translation.DEFAULT_BASE, dict(asdict(openai_translation.Options()),
+                                                                    model=openai_translation.DEFAULT_MODEL))
+        return {
+            "openai_options": asdict(opt), "openai_model": model, "openai_source": opt.source,
+            "openai_key_saved": openai_key.has_key(opt.base_url),
+            "openai_profiles": [dict(p, saved=openai_key.has_key(url)) for url, p in profiles.items()],
+        }
 
     def settings_payload(self) -> dict:
         counts = {b.path: len(b) for b in (self.engine.books if self.engine else [])}
@@ -739,14 +939,16 @@ class App:
             "has_ecdict": any(d["kind"] == "ECDICT" for d in dicts),
             "ecdict": dict(self.ecdict_state),
             "engine_ready": self.engine_ready.is_set(),
+            "memory": self.engine.memory_status() if self.engine else {},
+            "memory_mode": self.cfg.get("memory_mode"),
+            "memory_mb": self.cfg.get("memory_mb"),
             "capture": cap,
             "data_dir": str(DATA),
-            "openai_key_saved": openai_key.has_key(),
+            **self._ai_info(),
             "openai_enabled": self.cfg["openai_enabled"],
-            "openai_model": self.cfg["openai_model"],
             **{k: self.cfg.get(k) for k in (
                 "capture_mode", "capture_modifier", "hover_delay_ms", "capture_only_english",
-                "highlight_word", "selection_button", "selection_button_key", "online_translate",
+                "highlight_word", "selection_button", "selection_button_key", "online_translate", "clean_selection",
                 "baidu_appid", "baidu_key", "accent", "auto_speak", "font_scale", "theme", "entry_style", "hide_tray_icon")},
             "autostart": autostart.enabled(),
             "prefs": self.prefs(),
@@ -765,7 +967,7 @@ class App:
         if "hotkeys" in changes and self.hotkeys:
             self.hotkeys.reload()
             self.hotkeys.registered.wait(2)
-        if "dictionaries" in changes:
+        if "dictionaries" in changes or "memory" in changes:
             self.reload_engine()
         self.wm.broadcast("setPrefs", self.prefs())
         self._refresh_tray()
@@ -773,7 +975,7 @@ class App:
         if "hotkeys" in changes:
             bad = [HOTKEY_LABELS[a] for a, ok in self.hotkeys.status.items() if not ok]
             notes.append("快捷键已更新" + (f"，但「{'、'.join(bad)}」被占用" if bad else ""))
-        if "dictionaries" in changes:
+        if "dictionaries" in changes or "memory" in changes:
             notes.append("词典正在后台重新加载")
         if "hide_tray_icon" in changes:
             notes.append("托盘图标的变化重启后生效")

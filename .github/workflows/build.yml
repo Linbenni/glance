@@ -25,6 +25,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller pytest
 
+      - name: 编译 Rust 纠错和牛津词条解析模块
+        run: rustc --edition=2021 -O --crate-type cdylib native/lib.rs -o native/glance_native.dll
+
       - name: 单元测试（含 Windows 专用：系统文字识别、取词服务、高亮窗口）
         run: python -m pytest -q -rs tests
 
@@ -38,6 +41,7 @@ jobs:
         run: >
           pyinstaller --noconfirm --windowed --name Glance
           --add-data "ui;ui"
+          --add-binary "native/glance_native.dll;native"
           --collect-all rapidocr_onnxruntime
           --collect-all winrt
           --collect-submodules comtypes.gen

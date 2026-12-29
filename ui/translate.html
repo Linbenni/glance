@@ -13,8 +13,13 @@
   #src { width: 100%; min-height: 72px; max-height: 200px; font-size: calc(14px * var(--scale)); background: var(--surface); border-color: transparent; }
   #src:focus { background: var(--bg); }
   .out { margin-top: 16px; }
-  #dst { font-size: calc(16px * var(--scale)); line-height: 1.75; white-space: pre-wrap; user-select: text; min-height: 28px; }
+  #dst { font-size: calc(16px * var(--scale)); line-height: 1.75; white-space: pre-wrap; user-select: text; min-height: 28px; overflow-wrap: anywhere; }
   #dst.loading { color: var(--text-3); }
+  #dst.streaming::after { content: ""; display: inline-block; width: 2px; height: 1em; margin-left: 3px; vertical-align: -.12em; background: var(--accent); }
+  #format[hidden], #dirty[hidden] { display: none; }
+  #format button { font-size: 12px; padding: 3px 7px; }
+  #dirty { font-size: 12px; color: var(--accent-text); padding-top: 4px; }
+  .label { flex-wrap: wrap; }
   .src-name { font-size: 11.5px; color: var(--text-3); margin-top: 6px; }
   .words { margin-top: 18px; border-top: 1px solid var(--border); padding-top: 12px; }
   .row { display: grid; grid-template-columns: 22px minmax(90px, auto) 1fr auto; align-items: center; gap: 8px;
@@ -28,11 +33,17 @@
 </head>
 <body>
 <div class="wrap">
-  <div class="label"><span>原文</span><span class="grow"></span>
+  <div class="label"><span>原文</span>
+    <div class="seg" id="format" hidden aria-label="排版断行">
+      <button id="tidy" title="合并可能来自 PDF 排版的换行">智能整理</button>
+      <button id="raw" title="查看选取的原始文字">保留原文</button>
+    </div>
+    <span class="grow"></span>
     <button class="icon-btn" id="sayBtn" title="朗读原文"></button>
     <button class="btn" id="goBtn" title="Ctrl+Enter">重新翻译</button>
   </div>
-  <textarea id="src" spellcheck="false"></textarea>
+  <textarea id="src" aria-label="原文" spellcheck="false"></textarea>
+  <div id="dirty" hidden>原文已变更。点击「重新翻译」后才会发送新内容。</div>
   <div class="out">
     <div class="label"><span>译文</span><span class="grow"></span><button class="icon-btn" id="copyBtn" title="复制译文"></button></div>
     <div id="dst"></div>
@@ -48,21 +59,68 @@
   $("sayBtn").innerHTML = WW.icon("volume");
   $("copyBtn").innerHTML = WW.icon("copy");
 
+  function updateFormat() {
+    var text = $("src").value.trim();
+    $("dirty").hidden = !data.online || text === data.original;
+    $("format").hidden = !data.raw || !data.cleaned;
+    ["tidy", "raw"].forEach(function (id) {
+      var on = text === (id === "tidy" ? data.cleaned : data.raw);
+      $(id).classList.toggle("on", on);
+      $(id).setAttribute("aria-pressed", String(on));
+      $(id).disabled = text !== data.raw && text !== data.cleaned;
+    });
+    $("goBtn").disabled = !text || !data.online || (data.loading && text === data.original);
+  }
+  $("src").oninput = updateFormat;
+  $("tidy").onclick = function () { $("src").value = data.cleaned; updateFormat(); };
+  $("raw").onclick = function () { $("src").value = data.raw; updateFormat(); };
+
+  function timing(d, partial) {
+    var labels = [];
+    if (d.source) labels.push("来自 " + d.source);
+    if (d.first != null) labels.push("首字 " + d.first.toFixed(2) + " 秒");
+    if (partial) labels.push("翻译中…");
+    else if (d.elapsed != null) labels.push("全文 " + d.elapsed.toFixed(2) + " 秒");
+    $("srcName").textContent = labels.join(" · ");
+  }
+  WW.progress = function (d) {
+    if (!data.loading || data.requestId !== d.requestId) return;
+    $("dst").className = "streaming";
+    $("dst").textContent = d.text;
+    timing(d, true);
+  };
+  WW.providerChanged = function (requestId) {
+    if (data.loading && data.requestId <= requestId) {
+      WW.render(Object.assign({}, data, {loading:false, error:"翻译设置已更改，请重新翻译。"}));
+    }
+  };
   WW.render = function (d) {
-    var src = $("src");
+    if (!d || d.requestId < data.requestId) return;
     var sameRequest = data.requestId === d.requestId;
-    data = d || {};
+    if (sameRequest && !data.loading && d.loading) return;
+    data = sameRequest ? Object.assign({}, data, d) : d;
     if (d.prefs) WW.setPrefs(d.prefs);
-    if (!sameRequest) src.value = d.original || "";
+    if (!sameRequest) {
+      $("src").value = d.original || "";
+      $("words").style.display = "none";
+      window.scrollTo(0, 0);
+    }
+    updateFormat();
     var dst = $("dst");
+    $("copyBtn").disabled = !d.translated;
     if (d.loading) { dst.className = "loading"; dst.textContent = "翻译中…"; $("srcName").textContent = ""; }
-    else if (d.translated) { dst.className = ""; dst.textContent = d.translated; $("srcName").textContent = d.source ? "来自 " + d.source : ""; }
+    else if (d.translated) { dst.className = ""; dst.textContent = d.translated; timing(d, false); }
     else {
       dst.className = "loading";
       dst.textContent = d.error || (d.online === false ? "联网翻译已关闭" : "暂未取得有效译文，请重试。");
       $("srcName").textContent = "";
     }
-    var words = d.words || [];
+    if (d.words) WW.setWords(d);
+  };
+
+  WW.setWords = function (d) {
+    if (data.requestId !== d.requestId) return;
+    var words = data.words = d.words || [];
     var box = $("words");
     if (!words.length) { box.style.display = "none"; return; }
     box.style.display = "";
@@ -74,7 +132,12 @@
     }).join("");
   };
 
-  function retranslate() { var t = $("src").value.trim(); if (t) WW.api().translate_text(t); }
+  function retranslate() {
+    if ($("goBtn").disabled) return;
+    $("goBtn").disabled = true;
+    WW.api().retranslate_text($("src").value.trim(), data.raw || "", data.cleaned || "")
+      .catch(function () { updateFormat(); WW.toast("重新翻译失败，请重试"); });
+  }
   $("goBtn").addEventListener("click", retranslate);
   $("src").addEventListener("keydown", function (e) { if (e.key === "Enter" && e.ctrlKey) { e.preventDefault(); retranslate(); } });
   $("sayBtn").addEventListener("click", function (e) { WW.say($("src").value, null, e.currentTarget); });

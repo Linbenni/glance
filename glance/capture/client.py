@@ -115,8 +115,10 @@ class CaptureClient:
         return self._call({"op": "word", "x": int(x), "y": int(y)}, timeout=3.0) or {}
 
     def selection(self) -> str | None:
-        r = self._call({"op": "selection"}, timeout=2.0)
-        return (r or {}).get("text")
+        return self.selection_info().get("text")
+
+    def selection_info(self) -> dict:
+        return self._call({"op": "selection"}, timeout=2.0) or {}
 
     def refresh_status(self) -> dict:
         r = self._call({"op": "status"}, timeout=3.0)

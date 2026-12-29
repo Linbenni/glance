@@ -124,6 +124,9 @@ class Capturer:
     def selection(self) -> str | None:
         return self.uia.selection() if self.uia is not None else None
 
+    def selection_info(self) -> dict:
+        return (self.uia.selection_info() if self.uia is not None else None) or {"text": None}
+
 
 def main():
     _ensure_stdio()
@@ -146,7 +149,7 @@ def main():
             if op == "word":
                 out = cap.word_at(int(req["x"]), int(req["y"]))
             elif op == "selection":
-                out = {"text": cap.selection()}
+                out = cap.selection_info()
             elif op == "status":
                 out = {"status": cap.status()}
             else:

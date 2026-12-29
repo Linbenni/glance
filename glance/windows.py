@@ -17,7 +17,7 @@ from . import win32
 SPECS = {
     # 名字: (标题, 宽, 高, 无边框, 可获得焦点, 启动时就建)
     "float": ("一瞥 · 取词", 400, 320, True, False, True),
-    "lookup": ("一瞥", 780, 640, False, True, False),
+    "lookup": ("一瞥", 780, 660, True, True, False),
     "translate": ("一瞥 · 翻译", 640, 520, False, True, False),
     "vocab": ("一瞥 · 生词本", 720, 640, False, True, False),
     "settings": ("一瞥 · 设置", 760, 700, False, True, False),
@@ -36,6 +36,7 @@ class Win:
         self.lock = threading.Lock()
         self.styled = False
         self.primed = False
+        self.normal_size = None
 
 
 class WindowManager:
@@ -46,6 +47,7 @@ class WindowManager:
         self.wins = {name: Win(name) for name in SPECS}
         self._create_lock = threading.Lock()
         self._focus_before: int = 0
+        self.on_translate_hidden = None
 
     # ---------- 创建 ----------
     def create(self, name: str, *, visible: bool = False):
@@ -64,7 +66,9 @@ class WindowManager:
                       on_top=True, background_color="#FFFFFF", text_select=True)
             if not focus:
                 kw["focus"] = False
-            if frameless:
+            if name == "lookup":
+                kw.update(min_size=(480, 360), resizable=True, easy_drag=False)
+            elif frameless:
                 kw.update(resizable=False, easy_drag=False)
             else:
                 kw.update(min_size=(480, 360))
@@ -112,7 +116,32 @@ class WindowManager:
             if name in NATIVE:
                 win32.make_tool_window(hwnd, no_activate=True)
                 win32.exclude_from_capture(hwnd)
+            elif name == "lookup":
+                win32.lookup_frame(hwnd)
             win32.round_corners(hwnd)
+
+    def lookup_frame_action(self, action: str) -> bool:
+        w = self.wins["lookup"]
+        if not w.window or not w.hwnd:
+            return False
+        if action == "minimize":
+            w.window.minimize()
+        elif action == "maximize":
+            if win32.user32.IsZoomed(w.hwnd):
+                w.window.restore()
+                # WinForms 无标题栏窗体还原时会扣掉后加的系统缩放边框。
+                if w.normal_size:
+                    win32.resize(w.hwnd, *w.normal_size)
+                    w.normal_size = None
+            else:
+                r = win32.window_rect(w.hwnd)
+                if r:
+                    w.normal_size = r[2] - r[0], r[3] - r[1]
+                w.window.maximize()
+        elif action == "drag":
+            from System import Action
+            w.window.native.BeginInvoke(Action(lambda: win32.begin_caption_drag(w.hwnd)))
+        return bool(win32.user32.IsZoomed(w.hwnd))
 
     def prime(self, name: str) -> None:
         """浮窗类窗口建好后，在屏幕外不抢焦点地显示一下再收起。
@@ -198,12 +227,14 @@ class WindowManager:
         fg = win32.foreground()
         if fg and win32.window_pid(fg) != win32.os.getpid():
             self._focus_before = fg
+        maximized = bool(name == "lookup" and win.hwnd and win32.user32.IsZoomed(win.hwnd))
         try:
             win.window.show()
-            win.window.restore()
+            if not maximized and (name != "lookup" or not win.hwnd or win32.user32.IsIconic(win.hwnd)):
+                win.window.restore()
         except Exception as e:
             self.log(f"[窗口] 显示 {name} 失败 {e!r}")
-        if center and win.hwnd:
+        if center and win.hwnd and not maximized:
             cx, cy = win32.cursor_pos()
             left, top, right, bottom = win32.work_area_at(cx, cy)
             r = win32.window_rect(win.hwnd)
@@ -218,6 +249,8 @@ class WindowManager:
 
     def hide(self, name: str) -> None:
         win = self.wins[name]
+        if name == "translate" and self.on_translate_hidden:
+            self.on_translate_hidden()
         if name == "settings" and win.ready.is_set():
             self.call(name, "resetAI")  # 窗口只隐藏，主动清除尚未保存的密钥
         if name in NATIVE:

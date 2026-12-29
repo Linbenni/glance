@@ -65,6 +65,11 @@
   text-transform: uppercase;
 }
 .ox-clear sn-blk { margin-bottom: .5em; }
+/* 长词条滚动到附近时才排版各义项，回滚时沿用已测得的高度。浮窗仍按实际内容测高。 */
+.ox-clear.ox-long :is(sn-blk, sn-blk-nolist) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 155px;
+}
 .ox-clear xhtml\:ol[start]::before { content: attr(start) ". "; font-weight: bold; color: var(--ox-def); }
 .ox-clear def { color: var(--ox-def); font-size: 1.08em; }
 .ox-clear use-blk { color: var(--ox-note); font-size: .94em; }
@@ -73,7 +78,7 @@
 .ox-clear x-g-blk::before { content: "⇒"; position: absolute; left: 0; color: var(--ox-def); }
 .ox-clear x-g-blk :is(rx-g, x-wr, x) { display: block; color: var(--ox-example); }
 .ox-clear x-g-blk [resource=recx] { display: block; }
-.ox-clear x-g-blk [resource=recx]::before, .ox-clear x-g-blk > x-wr::before { content: none; }
+.ox-clear x-g-blk [resource=recx]::before, .ox-clear x-g-blk x-wr::before { content: none; }
 .ox-clear x-g-blk x { font-style: italic; }
 .ox-clear x-g-blk x chn { display: block; font: normal .91em/1.55 var(--font); color: var(--text); }
 .ox-clear a[data-entry] { color: inherit; }
@@ -88,11 +93,17 @@
 
 /* 词典自带的部分颜色为白底设计，深色模式下用应用主题色。 */
 @supports (color: light-dark(black, white)) {
-  .ox-clear {
+  .ox9 {
     --ox-def: light-dark(#086eaf, #84caff);
     --ox-note: light-dark(#147b28, #92d69d);
     --ox-example: light-dark(#36363c, #e7e8ea);
     --ox-us: light-dark(#bc3b36, #ff9995);
     --ox-label: light-dark(#6c3815, #f5bf8c);
   }
+  .ox9 un[un=help] { color: var(--text); background-color: light-dark(#f0f4f8, #303842); }
+  .ox9:not(.ox-clear) :is(h, def, audio-gb) { color: var(--ox-def); }
+  .ox9:not(.ox-clear) audio-us { color: var(--ox-us); }
+  .ox9:not(.ox-clear) x-g-blk x { color: var(--ox-example); }
+  .ox9:not(.ox-clear) x-g-blk x chn { color: var(--text); }
+  .ox9:not(.ox-clear) :is(vgslabel, gram, gram-g, label-g-blk, brelabel, namelabel) { color: var(--ox-label); }
 }

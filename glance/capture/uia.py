@@ -92,6 +92,9 @@ class TextCapture:
         return None
 
     def selection(self) -> str | None:
+        return (self.selection_info() or {}).get("text")
+
+    def selection_info(self) -> dict | None:
         """读当前程序里选中的文字（不碰剪贴板）。浏览器里不读（原因同取词），交给模拟复制。"""
         if foreground_class().startswith(SKIP_CLASSES):
             return None
@@ -106,7 +109,18 @@ class TextCapture:
             sel = tp.GetSelection()
             if not sel or sel.Length == 0:
                 return None
-            text = (sel.GetElement(0).GetText(-1) or "").replace("\x00", "").strip()
-            return text or None
+            rng = sel.GetElement(0)
+            text = (rng.GetText(-1) or "").replace("\x00", "").strip()
+            if not text:
+                return None
+            result = {"text": text}
+            if len(text) <= 6000 and len(text.splitlines()) > 1:
+                try:
+                    a = rng.GetBoundingRectangles() or ()
+                    if 8 <= len(a) <= 2048 and len(a) % 4 == 0:
+                        result["rects"] = [list(a[i:i + 4]) for i in range(0, len(a), 4)]
+                except Exception:
+                    pass  # 有的阅读器只提供纯文本
+            return result
         except Exception:
             return None

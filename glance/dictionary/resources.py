@@ -17,6 +17,8 @@ from html import escape
 from html.parser import HTMLParser
 from pathlib import Path
 
+from .blocks import RecordBlocks, indexed_reader
+
 MIME = {
     ".mp3": "audio/mpeg", ".wav": "audio/wav", ".ogg": "audio/ogg", ".oga": "audio/ogg",
     ".opus": "audio/ogg", ".m4a": "audio/mp4", ".aac": "audio/aac", ".spx": "audio/ogg",
@@ -54,6 +56,20 @@ def ref_path(ref: str) -> str:
     return "/".join(urllib.parse.quote(p) for p in ref.split("/") if p not in ("", ".", ".."))
 
 
+def loose_file(directory: Path, ref: str) -> bytes | None:
+    """只在词典目录中读取散文件。样式和字体无须等 MDD 的录音索引完成。"""
+    ref = clean_ref(ref)
+    if not ref or re.match(r"^(https?:|data:)", ref, re.I):
+        return None
+    try:
+        p = (directory / ref.replace("\\", "/").lstrip("/")).resolve()
+        if directory in p.parents and p.is_file():
+            return p.read_bytes()
+    except (ValueError, OSError, RuntimeError):
+        return None
+    return None
+
+
 class Resources:
     """一本 mdx 词典的附属资源。"""
 
@@ -61,16 +77,18 @@ class Resources:
         self.dir = Path(mdx_path).resolve().parent
         self.stem = Path(mdx_path).stem
         self._mdds: list[tuple[object, list, dict[str, int]]] = []
+        self._blocks = {}
         self._lock = threading.Lock()
         self.errors: list[str] = []
         for p in self._mdd_paths():
             try:
                 from mdict_utils.base.readmdict import MDD
                 # mdict-utils 通过区分大小写的 .mdd 后缀决定是否返回二进制。
-                md = MDD(str(p.with_suffix(".mdd") if os.name == "nt" else p))
+                md = indexed_reader(MDD)(str(p.with_suffix(".mdd") if os.name == "nt" else p))
                 keys = md._key_list
                 index = {norm_key(k.decode("utf-8", "ignore")): i for i, (_o, k) in enumerate(keys)}
                 self._mdds.append((md, keys, index))
+                self._blocks[id(md)] = RecordBlocks.optional(md, resource=True)
             except Exception as e:
                 self.errors.append(f"{p.name}: {e!r}")
 
@@ -90,17 +108,14 @@ class Resources:
 
     def get(self, ref: str) -> bytes | None:
         """取资源内容：先找词典目录里的散文件，再找 mdd。"""
+        # 1. 散放的文件（只允许在词典目录里，防止 ../ 跳出去）
+        data = loose_file(self.dir, ref)
+        if data is not None:
+            return data
+        # 2. mdd
         ref = clean_ref(ref)
         if not ref or re.match(r"^(https?:|data:)", ref, re.I):
             return None
-        # 1. 散放的文件（只允许在词典目录里，防止 ../ 跳出去）
-        try:
-            p = (self.dir / ref.replace("\\", "/").lstrip("/")).resolve()
-            if p.is_file() and self.dir in p.parents:
-                return p.read_bytes()
-        except Exception:
-            pass
-        # 2. mdd
         key = norm_key(ref)
         with self._lock:
             for md, keys, index in self._mdds:
@@ -109,6 +124,12 @@ class Resources:
                     continue
                 try:
                     from mdict_utils import reader
+                    blocks = self._blocks.get(id(md))
+                    if blocks is not None:
+                        try:
+                            return blocks.record(i)
+                        except (ValueError, OSError, AttributeError, IndexError, AssertionError):
+                            pass  # 未识别的压缩方式交给原读取器
                     offset, raw_key = keys[i]
                     length = keys[i + 1][0] - offset if i + 1 < len(keys) else -1
                     return reader.get_record(md, raw_key, offset, length)
@@ -270,8 +291,39 @@ class _Rewriter(HTMLParser):
         pass
 
 
+_OXFORD_HEAD = re.compile(
+    r'^<head><link rel="stylesheet" type="text/css" href="oalecd9\.css" />'
+    r'<script [^<>]*></script></head>')
+
+
+def _oxford_html(html, url_for):
+    """仅对九版的固定页头启用。未识别的标记交回同一通用清洗器。"""
+    from .native import oxford_markup
+    head = _OXFORD_HEAD.match(html)
+    if not head:
+        return None
+    parts = oxford_markup(html[head.end():].rstrip("\0"))
+    if not parts:
+        return None
+    for i in range(1, len(parts), 2):
+        p = _Rewriter(url_for)
+        p.feed(parts[i])
+        p.close()
+        if p.skip or p.in_head or p.in_style or p.css_refs:
+            return None
+        parts[i] = "".join(p.out)
+    return "".join(parts), [url_for("oalecd9.css")]
+
+
 def rewrite_html(html: str, url_for) -> tuple[str, list[str]]:
     """返回 (改写后的 HTML, 引用的样式表地址列表)。url_for(ref) -> 资源地址。"""
+    if html and "oalecd9.css" in html[:256]:
+        try:
+            fast = _oxford_html(html, url_for)
+            if fast is not None:
+                return fast
+        except (ValueError, UnicodeError, AssertionError, OverflowError):
+            pass
     p = _Rewriter(url_for)
     try:
         p.feed(html or "")

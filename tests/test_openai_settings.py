@@ -2,7 +2,7 @@
 """从设置页接口验证 OpenAI 配置。只用临时文件和模拟翻译，不启动主程序。"""
 import sys
 import threading
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 
 import pytest
 
@@ -40,7 +40,8 @@ def test_connection_only_sends_sample_without_saving(settings):
     before = cfg.path.read_bytes()
     result = settings.openai_settings("test", KEY, MODEL)
     assert result["ok"] and "早上好" in result["message"]
-    openai_translation.translate.assert_called_once_with("Good morning.", "zh", api_key=KEY, model=MODEL)
+    openai_translation.translate.assert_called_once_with("Good morning.", "zh", api_key=KEY, model=MODEL,
+                                                       options=openai_translation.Options(), on_delta=ANY)
     translate.configure.assert_not_called()
     assert cfg.path.read_bytes() == before
     assert not settings.get_settings()["openai_enabled"]
@@ -78,7 +79,8 @@ def test_online_switch_reconfigures_and_blocks_requests(settings):
     for online in (False, True):
         result = settings.save_settings({"online_translate": online})
         assert result["ok"] and result["settings"]["online_translate"] is online
-        translate.configure.assert_called_with("", "", online=online, openai_enabled=True, openai_model=MODEL)
+        translate.configure.assert_called_with("", "", online=online, openai_enabled=True, openai_model=MODEL,
+                                               openai_options=result["settings"]["openai_options"])
         if not online:
             for action in ("test", "enable"):
                 assert not settings.openai_settings(action, "", MODEL)["ok"]
@@ -138,6 +140,9 @@ def test_settings_window_flow(settings, tmp_path):
             page.click('[data-s="voice"]')
             expect = playwright.expect
             expect(page.locator("#aiModel")).to_have_value(openai_translation.DEFAULT_MODEL)
+            expect(page.locator("#aiBase")).to_have_value(openai_translation.DEFAULT_BASE)
+            expect(page.locator("#aiStream")).to_be_checked()
+            expect(page.locator("#aiReason")).to_have_value("auto")
             expect(page.locator("#aiKey")).to_have_attribute("type", "password")
             page.screenshot(path=tmp_path / "settings.png")
             page.click("#aiTest")
@@ -156,6 +161,25 @@ def test_settings_window_flow(settings, tmp_path):
             page.click('[data-s="voice"]')
             expect(page.locator("#aiModel")).to_have_value(MODEL)
             expect(page.locator("#aiKey")).to_have_value("")
+            page.select_option("#aiProfile", "")
+            page.fill("#aiBase", "https://translator.example.invalid/v1")
+            expect(page.locator("#aiClear")).to_be_hidden()
+            page.click("#aiTest")
+            expect(page.locator("#aiFeedback")).to_contain_text("请先填写")
+            page.fill("#aiKey", "dummy-key-one")
+            page.fill("#aiBase", "https://second.example.invalid/v1")
+            expect(page.locator("#aiKey")).to_have_value("")
+            page.fill("#aiKey", "dummy-key-two")
+            page.fill("#aiModel", "vendor/translate:free")
+            page.select_option("#aiReason", "default")
+            page.uncheck("#aiStream")
+            page.click("#aiSave")
+            expect(page.locator("#onlineHint")).to_contain_text("second.example.invalid")
+            page.select_option("#aiProfile", openai_translation.DEFAULT_BASE)
+            expect(page.locator("#aiStream")).to_be_checked()
+            expect(page.locator("#aiModel")).to_have_value(MODEL)
+            page.click("#aiSave")
+            expect(page.locator("#onlineHint")).to_contain_text("OpenAI")
             page.set_viewport_size({"width": 470, "height": 330})
             page.emulate_media(color_scheme="dark")
             page.locator("#ai").screenshot(path=tmp_path / "narrow.png")
@@ -172,3 +196,31 @@ def test_settings_window_flow(settings, tmp_path):
             browser.close()
     finally:
         server.close()
+
+
+def test_keys_are_bound_to_the_full_normalized_base(settings):
+    custom = "https://compatible.invalid/tenant/v1"
+    test_key = "test-only-tenant-key"
+    assert settings.openai_settings("enable", KEY, MODEL)["ok"]
+    assert not settings.openai_settings("test", "", MODEL, {"base_url": custom})["ok"]
+    openai_translation.translate.assert_not_called()
+    options = {"base_url": custom + "/chat/completions", "reasoning": "default", "stream": False}
+    assert settings.openai_settings("enable", test_key, "group/model:v1", options)["ok"]
+    assert openai_key.load_key(custom + "/") == test_key
+    assert openai_key.load_key(custom + "2") == ""
+    assert openai_key.load_key() == KEY
+    assert settings.openai_settings("test", "", "group/model:v1", options)["ok"]
+    assert openai_translation.translate.call_args.kwargs["api_key"] == test_key
+    cfg = Config(settings._app.cfg.path)
+    assert cfg["openai_options"]["base_url"] == custom
+    assert cfg["openai_options"]["protocol"] == "chat"
+    assert not cfg["openai_options"]["stream"]
+    for k in (KEY, test_key):
+        assert k not in repr(cfg) and k not in repr(settings.get_settings())
+    assert settings.openai_settings("clear", "", "", {"base_url": openai_translation.DEFAULT_BASE})["ok"]
+    assert not openai_key.has_key()
+    assert settings.get_settings()["openai_enabled"]
+    assert openai_key.load_key(custom) == test_key
+    assert settings.openai_settings("clear", "", "", options)["ok"]
+    assert not openai_key.has_key(custom)
+    assert not settings.get_settings()["openai_enabled"]

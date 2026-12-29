@@ -18,7 +18,9 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .morph import edit_distance, fuzzy_prefixes, inflection_candidates
+from .blocks import RecordBlocks, indexed_reader
+from .morph import fuzzy_prefixes, inflection_candidates
+from .native import matches
 
 _LINK_RE = re.compile(r"^\s*@@@LINK=(.+?)\s*$")
 FUZZY_PER_BOOK = 12  # 每本词典给几个纠错候选，再由 DictEngine 按距离和词频排
@@ -40,7 +42,7 @@ class Entry:
 
 
 class DictBook:
-    """一本 mdx 词典，键表常驻内存，按需取释义。"""
+    """一本 mdx 词典，键表常驻内存，正文可后台预载或按块读取。"""
 
     kind = "mdx"
 
@@ -51,13 +53,12 @@ class DictBook:
         self.id = book_id(self.path)
         self.name = name or Path(path).stem
         t0 = time.time()
-        self.md = reader.MDX(self.path)
-        try:
-            meta = reader.meta(self.path)
-            self.case_sensitive = str(meta.get("keycasesensitive", "No")).lower() == "yes"
-        except Exception:
-            self.case_sensitive = False
+        self.md = indexed_reader(reader.MDX)(self.path)
+        # reader.meta(path) 会再读一遍整本词头，当前实例中已包含完整页头。
+        self.case_sensitive = any(k.lower() == b"keycasesensitive" and v.lower() == b"yes"
+                                  for k, v in self.md.header.items())
         self._keys = self.md._key_list  # [(offset, key_bytes), ...]
+        self.blocks = RecordBlocks.optional(self.md)
         self._index: dict[str, list[int]] = {}
         for i, (_offset, key) in enumerate(self._keys):
             k = key.decode("utf-8", "ignore")
@@ -67,6 +68,14 @@ class DictBook:
         self._res = None
         self._res_lock = threading.Lock()
         self.load_seconds = time.time() - t0
+
+    def resource(self, ref: str):
+        if self._res is None:
+            from .resources import loose_file
+            data = loose_file(Path(self.path).resolve().parent, ref)
+            if data is not None:
+                return data
+        return self.resources().get(ref)
 
     def resources(self):
         """同目录的 mdd（发音、图片、样式），第一次用到时才加载。"""
@@ -83,6 +92,11 @@ class DictBook:
         return w if self.case_sensitive else w.casefold()
 
     def _record(self, i: int) -> str:
+        if self.blocks is not None:
+            try:
+                return self.blocks.record(i).strip().decode(self.md._encoding)
+            except (ValueError, OSError, AttributeError, IndexError, AssertionError):
+                pass
         offset, key = self._keys[i]
         length = self._keys[i + 1][0] - offset if i + 1 < len(self._keys) else -1
         out = self._reader.get_record(self.md, key, offset, length)
@@ -117,6 +131,9 @@ class DictBook:
                 return target, ""
             key = target
         return key, ""
+
+    def contains(self, word: str) -> bool:
+        return self._fold(word) in self._index
 
     def exact(self, word: str) -> list[Entry]:
         results: list[Entry] = []
@@ -162,19 +179,12 @@ class DictBook:
             return []
         best = set()
         for prefix in fuzzy_prefixes(w):
-            scanned, cap = 0, 20000
             lo = bisect.bisect_left(self._sorted, prefix)
-            for k in self._sorted[lo:]:
-                if not k.startswith(prefix):
-                    break
-                if abs(len(k) - len(w)) > max_dist:
-                    continue
-                scanned += 1
-                if scanned > cap:
-                    break
-                d = edit_distance(k, w, max_dist)
-                if 0 < d <= max_dist:
-                    best.add((d, len(k), k))
+            hi = bisect.bisect_right(self._sorted, prefix + "\U0010ffff", lo)
+            candidates = self._sorted[lo:hi]
+            for i, d in matches(candidates, w, max_dist, 20000):
+                k = candidates[i]
+                best.add((d, len(k), k))
         return [k for _d, _l, k in sorted(best)[:FUZZY_PER_BOOK]]
 
     def rank(self, word: str) -> int | None:
@@ -282,11 +292,33 @@ class EcdictBook:
         else:
             db = p
         self._db = sqlite3.connect(str(db), check_same_thread=False)
+        self._db_path = db
+        self.memory_bytes = 0
         self._lock = threading.Lock()
         cols = {r[1] for r in self._q("PRAGMA table_info(stardict)")}
         self._cols = [c for c in ECDICT_COLUMNS if c in cols]  # 自带的 stardict.db 可能缺列
         self._count = self._q("SELECT COUNT(*) FROM stardict")[0][0]
         self.load_seconds = time.time() - t0
+
+    def preload(self, budget: int):
+        if self.memory_bytes or self._db_path.stat().st_size > budget:
+            return
+        target = sqlite3.connect(":memory:", check_same_thread=False)
+        try:
+            source = sqlite3.connect(self._db_path.resolve().as_uri() + "?mode=ro", uri=True)
+            try:
+                source.backup(target)
+            finally:
+                source.close()
+            target.execute("PRAGMA query_only=ON")
+            size = target.execute("PRAGMA page_size").fetchone()[0] * target.execute("PRAGMA page_count").fetchone()[0]
+        except Exception:
+            target.close()
+            raise
+        with self._lock:
+            old, self._db = self._db, target
+            self.memory_bytes = size
+            old.close()
 
     def _q(self, sql: str, *args):
         with self._lock:
@@ -369,12 +401,11 @@ class EcdictBook:
             rows += self._prefix_rows(p, "AND length(sw) BETWEEN ? AND ?", *span,
                                       limit=20000 if len(p) >= 2 else 8000, cols=cols)
         best: dict[str, tuple] = {}
-        for k, frq, bnc in rows:
-            k = k.casefold()
-            d = edit_distance(k, w, max_dist)
-            if 0 < d <= max_dist:
-                rank = min([r for r in (frq, bnc) if r and r > 0] or [10 ** 9])
-                best[k] = min(best.get(k, (d, rank, len(k), k)), (d, rank, len(k), k))
+        candidates = [r[0].casefold() for r in rows]
+        for i, d in matches(candidates, w, max_dist):
+            k, frq, bnc = candidates[i], rows[i][1], rows[i][2]
+            rank = min([r for r in (frq, bnc) if r and r > 0] or [10 ** 9])
+            best[k] = min(best.get(k, (d, rank, len(k), k)), (d, rank, len(k), k))
         return [t[3] for t in sorted(best.values())[:FUZZY_PER_BOOK]]
 
     def rank(self, word: str) -> int | None:

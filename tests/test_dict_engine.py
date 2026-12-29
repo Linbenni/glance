@@ -61,6 +61,23 @@ def test_mdx_lookup_suggest_fuzzy(tmp_path):
     assert eng.fuzzy("xyzzy") == []
 
 
+def test_turbo_resolves_from_memory_with_source_files_offline(tmp_path):
+    mdx = _make_mdx(tmp_path, {"dictionary": "n. 词典", "other": "@@@LINK=dictionary"})
+    path = tmp_path / "ecdict.csv"
+    path.write_text("word,translation,frq\nmeet,v. 会面,90\n", encoding="utf-8")
+    eng = DictEngine([(str(mdx), "测试"), (str(path), "简明")])
+    assert not eng.errors and eng.mdx_books[0].blocks
+    eng.preload(0)
+    assert eng.memory_status()["loaded"] == 0
+    assert eng.contains("dictionary") and eng.contains("meet")
+    eng.preload(64)
+    assert eng.memory_status()["loaded"] == 2 and not eng.warming
+    mdx.rename(tmp_path / "offline.mdx")
+    eng.ecdict._db_path.rename(tmp_path / "offline.db")
+    assert eng.lookup_mdx("other")[0].headword == "dictionary"
+    assert eng.ecdict.row("meet")["translation"] == "v. 会面"
+
+
 def test_missing_dictionary_is_reported(tmp_path):
     eng = DictEngine([(str(tmp_path / "nope.mdx"), "没有的词典")])
     assert eng.books == []

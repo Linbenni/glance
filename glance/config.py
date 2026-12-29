@@ -6,10 +6,12 @@
 from __future__ import annotations
 
 import json
+import sys
 import threading
+from dataclasses import asdict
 from pathlib import Path
 
-from .openai_translation import DEFAULT_MODEL
+from .openai_translation import DEFAULT_MODEL, Options, TranslationError, validate_model
 from .paths import CONFIG_PATH
 
 HOTKEY_LABELS = {
@@ -27,8 +29,30 @@ CAPTURE_MODIFIERS = ("shift", "ctrl", "alt")
 # 划词按钮：选文字时按住这个键才出（none = 不用按键，一拖就出，容易误弹）
 SELECTION_KEYS = ("ctrl", "alt", "shift", "none")
 
+MEMORY_MODES = {"compact": 512, "balanced": 2048, "fast": 4096, "turbo": 8192}
+
+
+def _memory_mode():
+    if sys.platform == "win32":
+        import ctypes
+        kb = ctypes.c_ulonglong()
+        if ctypes.windll.kernel32.GetPhysicallyInstalledSystemMemory(ctypes.byref(kb)):
+            if kb.value >= 32 * 1024 ** 2:
+                return "turbo"
+            if kb.value < 8 * 1024 ** 2:
+                return "compact"
+    return "balanced"
+
+
+def memory_budget(cfg):
+    if cfg.get("memory_mode") == "custom":
+        return _clamp(cfg.get("memory_mb"), 128, 65536, int) or 2048
+    return MEMORY_MODES.get(cfg.get("memory_mode"), 2048)
+
 DEFAULT_CONFIG: dict = {
     "dictionaries": [],
+    "memory_mode": _memory_mode(),
+    "memory_mb": 8192,
     # 避开常见冲突：Ctrl+Alt+A 是 QQ 截图，Ctrl+Shift+A 是钉钉截图 / Chrome 搜索标签页
     "hotkeys": {
         "lookup": "ctrl+alt+d",
@@ -48,6 +72,9 @@ DEFAULT_CONFIG: dict = {
     "online_translate": True,
     "openai_enabled": False,
     "openai_model": DEFAULT_MODEL,
+    "openai_options": {},
+    "openai_profiles": [],
+    "clean_selection": True,
     "baidu_appid": "",
     "baidu_key": "",
     "accent": "us",
@@ -85,6 +112,28 @@ def migrate(user: dict) -> dict:
             user.pop("capture_modifier", None)
     for gone in ("auto_capture", "render_mode"):
         user.pop(gone, None)
+    # 只把识别的非密钥字段传到设置页。手工编辑的坏地址不得导致原文转发给其他服务。
+    if "openai_options" in user or "openai_model" in user:
+        try:
+            opt = Options.parse(user.get("openai_options", {}))
+            user["openai_model"] = validate_model(user.get("openai_model", DEFAULT_MODEL))
+            if user.get("openai_options"):
+                user["openai_options"] = asdict(opt)
+            else:
+                user["openai_options"] = {}
+        except TranslationError:
+            user.update(openai_options={}, openai_model=DEFAULT_MODEL, openai_enabled=False, online_translate=False)
+    profiles = {}
+    for p in user.get("openai_profiles", []) if isinstance(user.get("openai_profiles"), list) else ():
+        if not isinstance(p, dict) or not p.get("base_url"):
+            continue
+        try:
+            opt = Options.parse(p)
+            profiles[opt.base_url] = dict(asdict(opt), model=validate_model(p.get("model", DEFAULT_MODEL)))
+        except TranslationError:
+            continue
+    if "openai_profiles" in user:
+        user["openai_profiles"] = list(profiles.values())
     return user
 
 
@@ -182,7 +231,7 @@ def apply_settings(cfg: dict, payload: dict, valid_hotkey) -> tuple[dict, str | 
             cfg["dictionaries"] = cleaned
             changes["dictionaries"] = True
 
-    for key in ("capture_only_english", "highlight_word", "selection_button", "online_translate",
+    for key in ("capture_only_english", "highlight_word", "selection_button", "online_translate", "clean_selection",
                 "auto_speak", "hide_tray_icon", "autostart"):
         if key in payload and payload[key] is not None and bool(payload[key]) != cfg.get(key):
             cfg[key] = bool(payload[key])
@@ -207,6 +256,14 @@ def apply_settings(cfg: dict, payload: dict, valid_hotkey) -> tuple[dict, str | 
         cfg["theme"] = payload["theme"]
     if payload.get("entry_style") in ("clear", "original"):
         cfg["entry_style"] = payload["entry_style"]
+    if payload.get("memory_mode") in (*MEMORY_MODES, "custom") and payload["memory_mode"] != cfg.get("memory_mode"):
+        cfg["memory_mode"] = payload["memory_mode"]
+        changes["memory"] = True
+    if "memory_mb" in payload:
+        mb = _clamp(payload["memory_mb"], 128, 65536, int)
+        if mb and mb != cfg.get("memory_mb"):
+            cfg["memory_mb"] = mb
+            changes["memory"] = True
     for key in ("baidu_appid", "baidu_key"):
         if key in payload:
             v = str(payload[key] or "").strip()

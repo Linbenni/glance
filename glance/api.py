@@ -36,6 +36,18 @@ class Api:
     def search(self, word: str, record: bool = False) -> dict:
         return self._app.search(word, record=bool(record))
 
+    def preview(self, word: str, record: bool = False) -> dict:
+        return self._app.search(word, record=bool(record), preview=True, correct=False)
+
+    def lookup_entry(self, word: str, generation: str, index: int):
+        return self._app.lookup_entry(word, generation, index)
+
+    def spellings(self, word: str, generation: str) -> list:
+        eng = self._app.engine
+        if not eng or eng.generation != generation or not 3 <= len(word) <= 64:
+            return []
+        return eng.fuzzy(word, limit=6)
+
     def suggest(self, prefix: str) -> list[str]:
         eng = self._app.engine
         return eng.suggest((prefix or "").strip(), 8) if eng is not None else []
@@ -50,6 +62,9 @@ class Api:
     def open_lookup(self, word: str = "") -> None:
         self._app.open_lookup(word)
 
+    def frame_action(self, action: str) -> bool:
+        return self._app.wm.lookup_frame_action(action)
+
     # ---------- 浮窗 ----------
     def float_pin(self, pinned: bool) -> bool:
         self._app.hover.pinned = bool(pinned)
@@ -61,7 +76,7 @@ class Api:
     def float_word(self, word: str) -> None:
         """浮窗里点了交叉引用 / 词形 / 原形：就地换成那个词。"""
         def run():
-            data = self._app.search(word, mdx_limit=6)
+            data = self._app.search(word, mdx_limit=6, preview=True)
             data = dict(data, pinned=self._app.hover.pinned, prefs=self._app.prefs())
             h = self._app.wm.call("float", "render", data)
             if h:
@@ -110,6 +125,9 @@ class Api:
     # ---------- 翻译 ----------
     def translate_text(self, text: str) -> None:
         _bg(self._app.show_translate, (text or "").strip())
+
+    def retranslate_text(self, text: str, raw: str = "", cleaned: str = "") -> None:
+        _bg(self._app.show_translate, (text or "").strip(), raw, cleaned, True)
 
     def copy(self, text: str) -> None:
         self._app.copy(text)
@@ -174,12 +192,12 @@ class SettingsApi(Api):
 
         return webbrowser.open("https://platform.openai.com/api-keys")
 
-    def openai_settings(self, action: str, key: str, model: str) -> dict:
+    def openai_settings(self, action: str, key: str, model: str, options=None) -> dict:
         from .openai_key import KeyStorageError
         from .openai_translation import TranslationError
 
         try:
-            return self._app.openai_settings(action, key, model)
+            return self._app.openai_settings(action, key, model, options)
         except (KeyStorageError, TranslationError) as exc:
             return {"ok": False, "error": str(exc)}
         except Exception:
